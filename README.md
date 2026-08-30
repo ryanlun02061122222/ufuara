@@ -1,101 +1,158 @@
-local _stbl; _stbl = hookfunction(getrenv().setmetatable, newcclosure(function(tbl, mt)
-    if mt and typeof(mt) == "table" and rawget(mt, "__mode") == "kv" then
-        local tr = debug.traceback()
-        if tr:find("MiscellaneousController") then
-            return _stbl({1,2,3}, {})
+-- Lunara fixed: top-level locals promoted to globals (Luau 200-register limit)
+-- Freeze fix: heavy AC scans deferred + yielded (feature logic kept)
+getgenv().LunaraRunning = true
+
+-- Lightweight metatable hook only (cheap)
+pcall(function()
+    _stbl = hookfunction(getrenv().setmetatable, newcclosure(function(tbl, mt)
+        if mt and typeof(mt) == "table" and rawget(mt, "__mode") == "kv" then
+            local tr = debug.traceback()
+            if tr:find("MiscellaneousController") then
+                return _stbl({1,2,3}, {})
+            end
         end
-    end
-    return _stbl(tbl, mt)
-end))
-coroutine.wrap(function()
+        return _stbl(tbl, mt)
+    end))
+end)
+
+-- Deferred AC work (does not block menu load)
+
+-- Full anti-cheat system (Lunara logic, deferred to avoid freeze)
+task.spawn(function()
+    task.wait(0.5)
+    -- Disable known AC LocalScripts / ModuleScripts
     pcall(function()
-        local function _proc(o)
+        local tags = {"anticheat","ac","detection","ban","kick","security","moderation","anticheatcontroller","anti-cheat"}
+        local function proc(o)
             pcall(function()
-                if o:IsA("LocalScript") or o:IsA("ModuleScript") then
-                    local _s, nm = pcall(function() return o.Name:lower() end)
-                    if not _s or not nm then return end
-                    local _tags = {"anticheat","ac","detection","ban","kick","security","moderation"}
-                    for _i = 1, #_tags do
-                        if nm:find(_tags[_i]) then
-                            pcall(function() o.Disabled = true end)
-                            break
+                if not o or not o:IsA("LuaSourceContainer") then return end
+                local ok, nm = pcall(function() return o.Name:lower() end)
+                if not ok or not nm then return end
+                for i = 1, #tags do
+                    if nm:find(tags[i], 1, true) then
+                        pcall(function() o.Disabled = true end)
+                        break
+                    end
+                end
+            end)
+        end
+        local roots = {}
+        pcall(function()
+            local lp = game:GetService("Players").LocalPlayer
+            if lp then
+                local ps = lp:FindFirstChild("PlayerScripts")
+                if ps then table.insert(roots, ps) end
+            end
+        end)
+        pcall(function() table.insert(roots, game:GetService("ReplicatedFirst")) end)
+        pcall(function()
+            local rs = game:GetService("ReplicatedStorage")
+            if rs then table.insert(roots, rs) end
+        end)
+        for _, root in ipairs(roots) do
+            local ok, desc = pcall(function() return root:GetDescendants() end)
+            if ok and desc then
+                for i = 1, #desc do
+                    proc(desc[i])
+                    if i % 60 == 0 then task.wait() end
+                end
+            end
+            task.wait()
+        end
+        pcall(function()
+            game.DescendantAdded:Connect(function(o) task.defer(proc, o) end)
+        end)
+    end)
+    -- NetworkClient AC child kill
+    pcall(function()
+        local nc = game:GetService("NetworkClient")
+        if not nc then return end
+        nc.ChildAdded:Connect(function(ch)
+            pcall(function()
+                local ok, n = pcall(function() return ch.Name:lower() end)
+                if ok and n and (n:find("anticheat", 1, true) or n:find("detection", 1, true) or n:find("security", 1, true)) then
+                    pcall(function() ch:Destroy() end)
+                end
+            end)
+        end)
+    end)
+    -- ClientAlert decoy
+    pcall(function()
+        local lp = game:GetService("Players").LocalPlayer
+        if not lp then return end
+        if not lp:FindFirstChild("ClientAlert") then
+            local ev = Instance.new("RemoteEvent")
+            ev.Name = "ClientAlert"
+            ev.Parent = lp
+        end
+    end)
+    -- Hook ban/kick constants in LoadingScreen / LocalScript3 (getgc)
+    task.wait(0.8)
+    pcall(function()
+        if type(getgc) ~= "function" then return end
+        local rf = game:GetService("ReplicatedFirst")
+        local tgt = rf:FindFirstChild("LocalScript3")
+        local gc = getgc(false)
+        if type(gc) ~= "table" then return end
+        for i = 1, #gc do
+            local fn = gc[i]
+            if type(fn) == "function" then
+                local ok1, env = pcall(getfenv, fn)
+                if ok1 and type(env) == "table" then
+                    local ok2, scr = pcall(function() return rawget(env, "script") end)
+                    if ok2 and scr and typeof(scr) == "Instance" then
+                        local ok3, ss = pcall(tostring, scr)
+                        if ok3 and (scr == tgt or (type(ss) == "string" and ss:find("LoadingScreen"))) then
+                            local ok4, consts = pcall(debug.getconstants, fn)
+                            if ok4 and type(consts) == "table" then
+                                for j = 1, #consts do
+                                    local c = consts[j]
+                                    if type(c) == "string" and (c:find("TakeTheL") or c:find("ban") or c:find("kick") or c:find("Ban") or c:find("Kick")) then
+                                        pcall(function() hookfunction(fn, function() end) end)
+                                        break
+                                    end
+                                end
+                            end
                         end
                     end
                 end
-            end)
-        end
-        pcall(function()
-            local _desc = game:GetDescendants()
-            for _i = 1, #_desc do _proc(_desc[_i]) end
-        end)
-        pcall(function() game.DescendantAdded:Connect(_proc) end)
-    end)
-    pcall(function()
-        local _nc = game:GetService("NetworkClient")
-        if not _nc then return end
-        _nc.ChildAdded:Connect(function(ch)
-            pcall(function()
-                local _ok, _n = pcall(function() return ch.Name:lower() end)
-                if _ok and _n then
-                    if _n:find("anticheat") or _n:find("detection") then
-                        pcall(function() ch:Destroy() end)
-                    end
-                end
-            end)
-        end)
-    end)
-end)()
-local _fakeEv
-pcall(function()
-    _fakeEv = Instance.new("RemoteEvent")
-    _fakeEv.Name = "ClientAlert"
-    _fakeEv.Parent = game.Players.LocalPlayer
-end)
-pcall(function()
-    local _rf = game:GetService("ReplicatedFirst")
-    local _tgt = _rf:WaitForChild("LocalScript3", 10)
-    local _ct = 0
-    local _gc = getgc(false)
-    for _i = 1, #_gc do
-        local _fn = _gc[_i]
-        if type(_fn) ~= "function" then continue end
-        local _ok1, _env = pcall(getfenv, _fn)
-        if not _ok1 or type(_env) ~= "table" then continue end
-        local _ok2, _scr = pcall(function() return rawget(_env, "script") end)
-        if not _ok2 or not _scr or typeof(_scr) ~= "Instance" then continue end
-        local _ok3, _ss = pcall(tostring, _scr)
-        if not _ok3 then continue end
-        if not (_scr == _tgt or (type(_ss) == "string" and _ss:find("LoadingScreen"))) then continue end
-        local _ok4, _consts = pcall(debug.getconstants, _fn)
-        if not _ok4 or type(_consts) ~= "table" then continue end
-        for _j = 1, #_consts do
-            local _c = _consts[_j]
-            if type(_c) == "string" and (_c:find("TakeTheL") or _c:find("ban") or _c:find("kick")) then
-                pcall(function()
-                    hookfunction(_fn, function() end)
-                    _ct += 1
-                end)
-                break
             end
+            if i % 35 == 0 then task.wait() end
         end
-    end
+    end)
+    -- Namecall / index protection stubs (safe no-ops if unavailable)
+    pcall(function()
+        if type(hookmetamethod) ~= "function" then return end
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+            local method = getnamecallmethod()
+            if type(method) == "string" then
+                local m = method:lower()
+                if m == "kick" or m == "ban" then
+                    return nil
+                end
+            end
+            return oldNamecall(self, ...)
+        end))
+    end)
 end)
-local repo = "https://raw.githubusercontent.com/mstudio45/LinoriaLib/main/"
-local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
-local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
-local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
-local Options = Library.Options
-local Toggles = Library.Toggles
+
+repo = "https://raw.githubusercontent.com/mstudio45/LinoriaLib/main/"
+Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
+ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
+SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
+Options = Library.Options
+Toggles = Library.Toggles
 Library.ShowToggleFrameInKeybinds = true 
-Library.ShowCustomCursor = false 
+Library.ShowCustomCursor = true 
 Library.NotifySide = "Left"
-local UserInputService = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
-local IS_MOBILE = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled and not UserInputService.MouseEnabled
-local function isMobile()
+UserInputService = game:GetService("UserInputService")
+RunService = game:GetService("RunService")
+IS_MOBILE = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled and not UserInputService.MouseEnabled
+function isMobile()
     return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 end
-local VIRTUAL_KEY_MAP = {
+VIRTUAL_KEY_MAP = {
     [Enum.KeyCode.One] = "1", [Enum.KeyCode.Two] = "2", [Enum.KeyCode.Three] = "3",
     [Enum.KeyCode.Four] = "4", [Enum.KeyCode.Five] = "5", [Enum.KeyCode.Six] = "6",
     [Enum.KeyCode.Seven] = "7", [Enum.KeyCode.Eight] = "8", [Enum.KeyCode.Nine] = "9",
@@ -111,13 +168,13 @@ local VIRTUAL_KEY_MAP = {
     [Enum.KeyCode.D] = "d", [Enum.KeyCode.Return] = "return",
     [Enum.KeyCode.LeftShift] = "shift", [Enum.KeyCode.LeftControl] = "ctrl",
 }
-local VIRTUAL_TOUCH_KEYS = {
+VIRTUAL_TOUCH_KEYS = {
     ["1"] = 0x31, ["2"] = 0x32, ["3"] = 0x33,
     ["r"] = 0x52, ["e"] = 0x45, ["f"] = 0x46, ["q"] = 0x51,
     ["t"] = 0x54, ["g"] = 0x47, ["space"] = 0x20,
     ["shift"] = 0xA0, ["ctrl"] = 0xA2, ["return"] = 0x0D,
 }
-local MOBILE_TOUCH_STATE = {
+MOBILE_TOUCH_STATE = {
     touching = false,
     touchStartPos = Vector2.zero,
     touchCurrentPos = Vector2.zero,
@@ -137,15 +194,15 @@ end)
 UserInputService.TouchEnded:Connect(function(touch, gameProcessed)
     MOBILE_TOUCH_STATE.touching = false
 end)
-local visibilityCache = {}
-local VISIBILITY_CACHE_TTL = 0.12
-local function isShootButtonPressed()
+visibilityCache = {}
+VISIBILITY_CACHE_TTL = 0.12
+function isShootButtonPressed()
     if IS_MOBILE then
         return MOBILE_TOUCH_STATE.touching
     end
     return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
 end
-local function getScreenPointForAim()
+function getScreenPointForAim()
     if IS_MOBILE then
         if MOBILE_TOUCH_STATE.touching then
             return MOBILE_TOUCH_STATE.touchCurrentPos
@@ -159,18 +216,47 @@ local function getScreenPointForAim()
     local loc = UserInputService:GetMouseLocation()
     return Vector2.new(loc.X, loc.Y)
 end
-local Window = Library:CreateWindow({
-	Title = "ufuara",
+Window = Library:CreateWindow({
+	Title = "ufu",
 	Center = true,
 	AutoShow = true,
 	Resizable = true,
-	ShowCustomCursor = false,
+	ShowCustomCursor = true,
 	UnlockMouseWhileOpen = true,
 	NotifySide = "Left",
 	TabPadding = 8,
 	MenuFadeTime = 0.2
 })
-local Tabs = {
+
+-- NOIR black & white theme
+pcall(function()
+    Library.AccentColor = Color3.fromRGB(235, 235, 235)
+    Library.FontColor = Color3.fromRGB(240, 240, 240)
+    Library.MainColor = Color3.fromRGB(22, 22, 22)
+    Library.BackgroundColor = Color3.fromRGB(12, 12, 12)
+    Library.OutlineColor = Color3.fromRGB(50, 50, 50)
+    if Library.GetDarkerColor then
+        Library.AccentColorDark = Library:GetDarkerColor(Library.AccentColor)
+    end
+    if Library.UpdateColorsUsingRegistry then
+        Library:UpdateColorsUsingRegistry()
+    end
+end)
+
+
+-- Progressive tab loading (one by one, reduces freeze)
+NOIR_TAB_LOAD_STEP = 0
+function noirTabYield(label)
+    NOIR_TAB_LOAD_STEP = (NOIR_TAB_LOAD_STEP or 0) + 1
+    pcall(function()
+        if Library and Library.Notify then
+            Library:Notify("載入分頁 (" .. tostring(NOIR_TAB_LOAD_STEP) .. "): " .. tostring(label), 2)
+        end
+    end)
+    task.wait(0.12)
+end
+
+Tabs = {
 	Combat = Window:AddTab("戰鬥"),
 	Character = Window:AddTab("角色"),
 	Visuals = Window:AddTab("視覺"),
@@ -178,7 +264,7 @@ local Tabs = {
 	Misc = Window:AddTab("雜項"),
 	['UI Settings'] = Window:AddTab('設定'),
 }
-local qwe;qwe=hookfunction(getrenv().setmetatable,newcclosure(function(Table,Metatable)
+qwe = nil; qwe=hookfunction(getrenv().setmetatable,newcclosure(function(Table,Metatable)
     if type(Metatable)=="table" and rawget(Metatable,"__mode")=="kv" then
         local ok,src=pcall(debug.info,2,"s")
         if ok and src and src:find("MiscellaneousController") then
@@ -187,15 +273,15 @@ local qwe;qwe=hookfunction(getrenv().setmetatable,newcclosure(function(Table,Met
     end
     return qwe(Table,Metatable)
 end))
-local function instanceShowLoadingNotification()
+function instanceShowLoadingNotification()
     return function() end
 end
 getgenv().InstanceModuleCache = getgenv().InstanceModuleCache or {}
-local function instanceSafeRequire(moduleRef, timeoutSec)
+function instanceSafeRequire(moduleRef, timeoutSec)
     local cache = getgenv().InstanceModuleCache
     local key = typeof(moduleRef) == "Instance" and moduleRef:GetFullName() or tostring(moduleRef)
     if cache[key] ~= nil then return cache[key] end
-    local deadline = timeoutSec and (os.clock() + timeoutSec) or math.huge
+    local deadline = os.clock() + (tonumber(timeoutSec) or 5)
     local lastErr
     while os.clock() < deadline do
         if typeof(moduleRef) == "Instance" and not moduleRef.Parent then
@@ -210,10 +296,10 @@ local function instanceSafeRequire(moduleRef, timeoutSec)
             task.wait(0.1)
         end
     end
-    error("[ufuara] 模組載入失敗: " .. key .. " (" .. tostring(lastErr) .. ")")
+    error("[Lunara] module load failed: " .. key .. " (" .. tostring(lastErr) .. ")")
 end
 getgenv().InstanceRequire = instanceSafeRequire
-local function instancePreloadCoreModules()
+function instancePreloadCoreModules()
     local replicatedStorage = game:GetService("ReplicatedStorage")
     local players = game:GetService("Players")
     local localPlayer = players.LocalPlayer or players.PlayerAdded:Wait()
@@ -225,7 +311,7 @@ local function instancePreloadCoreModules()
     pcall(function() instanceSafeRequire(controllers:WaitForChild("FighterController", 4)) end)
     pcall(function() instanceSafeRequire(controllers:WaitForChild("CameraController", 4)) end)
 end
-local function instanceHideErrorPromptsStep()
+function instanceHideErrorPromptsStep()
     local coreGui = game:GetService("CoreGui")
     local robloxGui = coreGui:FindFirstChild("RobloxGui")
     if robloxGui then
@@ -239,26 +325,43 @@ local function instanceHideErrorPromptsStep()
         promptGui.Visible = false
     end
 end
-local function instanceRunLoadingBootstrap()
+function instanceRunLoadingBootstrap()
     local runService = game:GetService("RunService")
     local dismissLoading = instanceShowLoadingNotification()
     local hideErrors = true
     local hideConn = runService.RenderStepped:Connect(function()
-        if hideErrors then instanceHideErrorPromptsStep() end
+        if hideErrors then pcall(instanceHideErrorPromptsStep) end
     end)
-    task.wait(0.8)
-    pcall(instancePreloadCoreModules)
-    hideErrors = false
-    if hideConn then hideConn:Disconnect() hideConn = nil end
-    if dismissLoading then dismissLoading() end
+    -- short, non-blocking preload (modules load lazily later)
+    task.spawn(function()
+        task.wait(0.3)
+        pcall(function()
+            -- lighter preload: only try briefly
+            local rs = game:GetService("ReplicatedStorage")
+            local mods = rs:FindFirstChild("Modules")
+            if mods then
+                pcall(function()
+                    local el = mods:FindFirstChild("EnumLibrary")
+                    if el then instanceSafeRequire(el, 2) end
+                end)
+                pcall(function()
+                    local ut = mods:FindFirstChild("Utility")
+                    if ut then instanceSafeRequire(ut, 2) end
+                end)
+            end
+        end)
+        hideErrors = false
+        if hideConn then hideConn:Disconnect() hideConn = nil end
+        if dismissLoading then pcall(dismissLoading) end
+    end)
 end
-local RunService = game:GetService("RunService")
-instanceRunLoadingBootstrap()
-local UserInputServiceMenu = game:GetService("UserInputService")
+RunService = game:GetService("RunService")
+pcall(instanceRunLoadingBootstrap)
+UserInputServiceMenu = game:GetService("UserInputService")
 pcall(function()
-    if setfpscap then setfpscap(0) end
+    if setfpscap then pcall(setfpscap, 240) end
 end)
-local function instancePlainReplace(str, find, replace)
+function instancePlainReplace(str, find, replace)
     local startPos = 1
     while true do
         local s, e = str:find(find, startPos, true)
@@ -314,17 +417,17 @@ if not getgenv().InstanceSliderFillBound then
         end
     end)
 end
-local INSTANCE_ACCENT = Color3.fromRGB(0, 200, 255)
-local INSTANCE_BROWN_ACCENTS = {
+INSTANCE_ACCENT = Color3.fromRGB(235, 235, 235)
+INSTANCE_BROWN_ACCENTS = {
     Color3.fromRGB(200, 149, 108),
     Color3.fromRGB(200, 149, 106),
     Color3.fromRGB(200, 149, 107),
     Color3.fromRGB(0, 110, 55),
 }
-local function colorNearAccent(a, b)
+function colorNearAccent(a, b)
     return math.abs(a.R - b.R) + math.abs(a.G - b.G) + math.abs(a.B - b.B) < 0.04
 end
-local function isLegacyBrownAccent(c)
+function isLegacyBrownAccent(c)
     for _, legacy in ipairs(INSTANCE_BROWN_ACCENTS) do
         if colorNearAccent(c, legacy) then
             return true
@@ -332,7 +435,7 @@ local function isLegacyBrownAccent(c)
     end
     return false
 end
-local function applyInstanceAccentTheme()
+function applyInstanceAccentTheme()
     if not Library then return end
     Library.AccentColor = INSTANCE_ACCENT
     if Library.GetDarkerColor then
@@ -359,11 +462,11 @@ local function applyInstanceAccentTheme()
 end
 applyInstanceAccentTheme()
 getgenv().InstanceApplyAccentTheme = applyInstanceAccentTheme
-local INSTANCE_MENU_DISPLAY_ORDER = 2147483646
-local INSTANCE_COSMETIC_DISPLAY_ORDER = 2147483647
-local INSTANCE_KEYBIND_LIST_ORDER = 80
-local INSTANCE_GAMEPLAY_OVERLAY_ORDER = 10
-local function applyInstanceUiLayering()
+INSTANCE_MENU_DISPLAY_ORDER = 2147483646
+INSTANCE_COSMETIC_DISPLAY_ORDER = 2147483647
+INSTANCE_KEYBIND_LIST_ORDER = 80
+INSTANCE_GAMEPLAY_OVERLAY_ORDER = 10
+function applyInstanceUiLayering()
     pcall(function()
         if Library and Library.ScreenGui then
             Library.ScreenGui.DisplayOrder = INSTANCE_MENU_DISPLAY_ORDER
@@ -391,7 +494,7 @@ end
 getgenv().InstanceApplyUiLayering = applyInstanceUiLayering
 applyInstanceUiLayering()
 getgenv().InstanceMenuCursor = getgenv().InstanceMenuCursor or {}
-local function ensureInstanceMenuCursor()
+function ensureInstanceMenuCursor()
     if IS_MOBILE then return end
     local mc = getgenv().InstanceMenuCursor
     if mc.cursor then pcall(function() mc.cursor:Remove() end) end
@@ -409,54 +512,53 @@ local function ensureInstanceMenuCursor()
     mc.wasOpen = false
     mc.savedMouseIcon = true
 end
-local function isInstanceMenuOpen()
+function isInstanceMenuOpen()
     if not Library or Library.Unloaded then return false end
     if Window and Window.Holder and Window.Holder.Parent then
         return Window.Holder.Visible
     end
     return false
 end
-local function shouldSuppressGameplayOverlays()
+function shouldSuppressGameplayOverlays()
     return isInstanceMenuOpen()
 end
 if not IS_MOBILE then
     ensureInstanceMenuCursor()
 end
-local MENU_CURSOR_HZ = 60
-local MENU_CURSOR_BIND = "InstanceMenuCursorDraw"
-local menuCursorAccum = 0
-local function drawInstanceMenuCursor()
+MENU_CURSOR_HZ = 60
+MENU_CURSOR_BIND = "InstanceMenuCursorDraw"
+menuCursorAccum = 0
+function drawInstanceMenuCursor()
     local mc = getgenv().InstanceMenuCursor
-    if not mc or not mc.cursor or not mc.outline then return end
+    if not mc or not mc.initialized then return end
     local open = isInstanceMenuOpen()
-    if not open then
-        if mc.cursor.Visible then
-            mc.cursor.Visible = false
-            mc.outline.Visible = false
-        end
-        if mc.wasOpen then
-            UserInputServiceMenu.MouseIconEnabled = mc.savedMouseIcon
-        end
-        mc.wasOpen = false
+    local useCustom = Library and Library.ShowCustomCursor
+    if not open or not useCustom then
+        if mc.cursor then mc.cursor.Visible = false end
+        if mc.outline then mc.outline.Visible = false end
+        mc.wasOpen = open
         return
     end
-    if not mc.wasOpen then
-        mc.savedMouseIcon = UserInputServiceMenu.MouseIconEnabled
+    -- custom triangle follows real mouse; hide OS cursor
+    pcall(function()
+        UserInputServiceMenu.MouseIconEnabled = false
+    end)
+    local m = UserInputServiceMenu:GetMouseLocation()
+    local size = 12
+    if mc.cursor then
+        mc.cursor.PointA = Vector2.new(m.X, m.Y)
+        mc.cursor.PointB = Vector2.new(m.X + size, m.Y + size * 0.85)
+        mc.cursor.PointC = Vector2.new(m.X + size * 0.35, m.Y + size)
+        mc.cursor.Color = Color3.fromRGB(255, 255, 255)
+        mc.cursor.Visible = true
     end
-    UserInputServiceMenu.MouseIconEnabled = false
-    local cam = workspace.CurrentCamera
-    local mPos = cam and Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2) or Vector2.new(0, 0)
-    local accent = (Library and Library.AccentColor) or Color3.fromRGB(0, 200, 255)
-    mc.cursor.Visible = true
-    mc.outline.Visible = true
-    mc.cursor.Color = accent
-    mc.cursor.PointA = Vector2.new(mPos.X, mPos.Y)
-    mc.cursor.PointB = Vector2.new(mPos.X + 16, mPos.Y + 6)
-    mc.cursor.PointC = Vector2.new(mPos.X + 6, mPos.Y + 16)
-    mc.outline.PointA = mc.cursor.PointA
-    mc.outline.PointB = mc.cursor.PointB
-    mc.outline.PointC = mc.cursor.PointC
-    mc.wasOpen = true
+    if mc.outline then
+        mc.outline.PointA = Vector2.new(m.X, m.Y)
+        mc.outline.PointB = Vector2.new(m.X + size, m.Y + size * 0.85)
+        mc.outline.PointC = Vector2.new(m.X + size * 0.35, m.Y + size)
+        mc.outline.Visible = true
+    end
+    mc.wasOpen = open
 end
 if not IS_MOBILE then
     pcall(function() RunService:UnbindFromRenderStep(MENU_CURSOR_BIND) end)
@@ -471,63 +573,122 @@ if not IS_MOBILE then
     end)
 end
 getgenv().InstanceIsMenuOpen = isInstanceMenuOpen
-getgenv().InstanceLanguage = getgenv().InstanceLanguage or "english"
-local InstanceWeaponTranslations = {
+
+-- Mouse unlock (custom menu style): force free while open; return to game when closed + hide cursor
+NOIR_MOUSE_BIND = "NoirMenuMouseUnlock"
+NOIR_MENU_WAS_OPEN = false
+function noirApplyMenuMouse()
+    if IS_MOBILE then return end
+    local uis = game:GetService("UserInputService")
+    local open = false
+    pcall(function()
+        if isInstanceMenuOpen then open = isInstanceMenuOpen() end
+        if not open and Window and Window.Holder then open = Window.Holder.Visible == true end
+    end)
+    if open then
+        NOIR_MENU_WAS_OPEN = true
+        -- free mouse for UI
+        pcall(function()
+            uis.MouseBehavior = Enum.MouseBehavior.Default
+            if Library and Library.ShowCustomCursor then
+                uis.MouseIconEnabled = false -- hide system cursor; custom draws
+            else
+                uis.MouseIconEnabled = true
+            end
+        end)
+    else
+        if NOIR_MENU_WAS_OPEN then
+            NOIR_MENU_WAS_OPEN = false
+            -- stop forcing unlock; hide custom/system cursor and return control to game
+            pcall(function()
+                uis.MouseIconEnabled = false
+            end)
+            -- hide drawing cursor overlays
+            pcall(function()
+                local mc = getgenv().InstanceMenuCursor
+                if mc then
+                    if mc.cursor then mc.cursor.Visible = false end
+                    if mc.outline then mc.outline.Visible = false end
+                end
+            end)
+            -- do NOT force LockCenter here (third-person safe); game scripts re-lock if needed
+        end
+    end
+end
+pcall(function()
+    RunService:UnbindFromRenderStep(NOIR_MOUSE_BIND)
+end)
+pcall(function()
+    RunService:BindToRenderStep(NOIR_MOUSE_BIND, Enum.RenderPriority.Last.Value + 20, function()
+        noirApplyMenuMouse()
+    end)
+end)
+
+getgenv().InstanceLanguage = getgenv().InstanceLanguage or "chinese"
+InstanceWeaponTranslations = {
     korean = {
-        ["Assault Rifle"] = "ëê²© ìì´", ["Handgun"] = "ê¶ì´", ["Shotgun"] = "ì°íì´", ["Sniper"] = "ì ê²©ì´",
-        ["Bow"] = "í", ["Burst Rifle"] = "ë²ì¤í¸ ìì´", ["Crossbow"] = "ìê¶", ["Gunblade"] = "ê±´ë¸ë ì´ë",
-        ["RPG"] = "RPG", ["Energy Rifle"] = "ìëì§ ìì´", ["Flamethrower"] = "íì¼ë°©ì¬ê¸°",
-        ["Grenade Launcher"] = "ì í ë°ì¬ê¸°", ["Minigun"] = "ë¯¸ëê±´", ["Paintball Gun"] = "íì¸í¸ë³¼ ê±´",
-        ["Distortion"] = "ëì¤í ì", ["Permafrost"] = "ìêµ¬ ëí ", ["Daggers"] = "ë¨ê²", ["Flare Gun"] = "íë ì´ ê±´",
-        ["Revolver"] = "ë¦¬ë³¼ë²", ["Shorty"] = "ì¼í°", ["Spray"] = "ì¤íë ì´", ["Uzi"] = "UZI",
-        ["Energy Pistols"] = "ìëì§ ê¶ì´", ["Exogun"] = "ììê±´", ["Slingshot"] = "ìì´", ["Warper"] = "ìí¼",
-        ["Fists"] = "ì£¼ë¨¹", ["Battle Axe"] = "ì í¬ ëë¼", ["Chainsaw"] = "ì ê¸°í±", ["Katana"] = "ì¹´íë",
-        ["Knife"] = "ëì´í", ["Riot Shield"] = "ë°©í¨", ["Scythe"] = "ë«", ["Maul"] = "ë§ì¹",
-        ["Trowel"] = "ëª¨ì¢ì½", ["Grenade"] = "ìë¥í", ["Flashbang"] = "ì¬ê´í", ["Freeze Ray"] = "ëë ê´ì ",
-        ["Jump Pad"] = "ì í í¨ë", ["Molotov"] = "íì¼ë³", ["Satchel"] = "ê°ë°©", ["Smoke Grenade"] = "ì°ë§í",
-        ["War Horn"] = "ëí", ["Medkit"] = "ìë£ í¤í¸", ["Substapce Tripmine"] = "ì§ë¢°", ["Warpstone"] = "ìíì",
-        ["Hook"] = "ê°ê³ ë¦¬", ["Spear"] = "ì°½", ["Grappler"] = "ê·¸ëíë¬", ["Maul"] = "ë§ì¹",
+        ["Assault Rifle"] = "돌격 소총", ["Handgun"] = "권총", ["Shotgun"] = "산탄총", ["Sniper"] = "저격총",
+        ["Bow"] = "활", ["Burst Rifle"] = "버스트 소총", ["Crossbow"] = "석궁", ["Gunblade"] = "건블레이드",
+        ["RPG"] = "RPG", ["Energy Rifle"] = "에너지 소총", ["Flamethrower"] = "화염방사기",
+        ["Grenade Launcher"] = "유탄 발사기", ["Minigun"] = "미니건", ["Paintball Gun"] = "페인트볼 건",
+        ["Distortion"] = "디스토션", ["Permafrost"] = "영구 동토", ["Daggers"] = "단검", ["Flare Gun"] = "플레어 건",
+        ["Revolver"] = "리볼버", ["Shorty"] = "쇼티", ["Spray"] = "스프레이", ["Uzi"] = "UZI",
+        ["Energy Pistols"] = "에너지 권총", ["Exogun"] = "엑소건", ["Slingshot"] = "새총", ["Warper"] = "워퍼",
+        ["Fists"] = "주먹", ["Battle Axe"] = "전투 도끼", ["Chainsaw"] = "전기톱", ["Katana"] = "카타나",
+        ["Knife"] = "나이프", ["Riot Shield"] = "방패", ["Scythe"] = "낫", ["Maul"] = "망치",
+        ["Trowel"] = "모종삽", ["Grenade"] = "수류탄", ["Flashbang"] = "섬광탄", ["Freeze Ray"] = "냉동 광선",
+        ["Jump Pad"] = "점프 패드", ["Molotov"] = "화염병", ["Satchel"] = "가방", ["Smoke Grenade"] = "연막탄",
+        ["War Horn"] = "나팔", ["Medkit"] = "의료 키트", ["Substapce Tripmine"] = "지뢰", ["Warpstone"] = "워프석",
+        ["Hook"] = "갈고리", ["Spear"] = "창", ["Grappler"] = "그래플러", ["Maul"] = "망치",
     },
     spanish = {
         ["Assault Rifle"] = "rifle de asalto", ["Handgun"] = "pistola", ["Shotgun"] = "escopeta", ["Sniper"] = "francotirador",
-        ["Bow"] = "arco", ["Burst Rifle"] = "rifle rÃ¡faga", ["Crossbow"] = "ballesta", ["Gunblade"] = "espada-pistola",
-        ["RPG"] = "RPG", ["Energy Rifle"] = "rifle de energÃ­a", ["Flamethrower"] = "lanzallamas",
+        ["Bow"] = "arco", ["Burst Rifle"] = "rifle ráfaga", ["Crossbow"] = "ballesta", ["Gunblade"] = "espada-pistola",
+        ["RPG"] = "RPG", ["Energy Rifle"] = "rifle de energía", ["Flamethrower"] = "lanzallamas",
         ["Grenade Launcher"] = "lanzagranadas", ["Minigun"] = "minigun", ["Paintball Gun"] = "pistola de paintball",
-        ["Distortion"] = "distorsiÃ³n", ["Permafrost"] = "permafrost", ["Daggers"] = "dagas", ["Flare Gun"] = "pistola de bengalas",
-        ["Revolver"] = "revÃ³lver", ["Shorty"] = "shorty", ["Spray"] = "spray", ["Uzi"] = "uzi",
-        ["Energy Pistols"] = "pistolas de energÃ­a", ["Exogun"] = "exopistola", ["Slingshot"] = "honda", ["Warper"] = "teletransportador",
-        ["Fists"] = "puÃ±os", ["Battle Axe"] = "hacha de batalla", ["Chainsaw"] = "motosierra", ["Katana"] = "katana",
-        ["Knife"] = "cuchillo", ["Riot Shield"] = "escudo", ["Scythe"] = "guadaÃ±a", ["Maul"] = "mazo",
+        ["Distortion"] = "distorsión", ["Permafrost"] = "permafrost", ["Daggers"] = "dagas", ["Flare Gun"] = "pistola de bengalas",
+        ["Revolver"] = "revólver", ["Shorty"] = "shorty", ["Spray"] = "spray", ["Uzi"] = "uzi",
+        ["Energy Pistols"] = "pistolas de energía", ["Exogun"] = "exopistola", ["Slingshot"] = "honda", ["Warper"] = "teletransportador",
+        ["Fists"] = "puños", ["Battle Axe"] = "hacha de batalla", ["Chainsaw"] = "motosierra", ["Katana"] = "katana",
+        ["Knife"] = "cuchillo", ["Riot Shield"] = "escudo", ["Scythe"] = "guadaña", ["Maul"] = "mazo",
         ["Trowel"] = "paleta", ["Grenade"] = "granada", ["Flashbang"] = "granada cegadora", ["Freeze Ray"] = "rayo congelante",
-        ["Jump Pad"] = "plataforma de salto", ["Molotov"] = "cÃ³ctel molotov", ["Satchel"] = "mochila", ["Smoke Grenade"] = "granada de humo",
-        ["War Horn"] = "cuerno de guerra", ["Medkit"] = "botiquÃ­n", ["Substapce Tripmine"] = "mina", ["Warpstone"] = "piedra de teletransporte",
+        ["Jump Pad"] = "plataforma de salto", ["Molotov"] = "cóctel molotov", ["Satchel"] = "mochila", ["Smoke Grenade"] = "granada de humo",
+        ["War Horn"] = "cuerno de guerra", ["Medkit"] = "botiquín", ["Substapce Tripmine"] = "mina", ["Warpstone"] = "piedra de teletransporte",
         ["Hook"] = "gancho", ["Spear"] = "lanza", ["Grappler"] = "gancho", ["Maul"] = "mazo",
     },
 }
-local InstanceLocaleTable = {
+InstanceLocaleTable = {
     english = {
-        studs = "%.0f 格", studs_short = "%d 格", select_weapon = "請先選擇武器",
-        apply = "套用", apply_all = "套用全部", language = "語言",
-        cosmetic_title = "外觀更換", weapons = "武器", cosmetics = "外觀",
-        filter_weapons = "篩選武器...", filter_cosmetics = "篩選外觀...",
-        skin = "皮膚", wrap = "包膜", rclick_hint = "右鍵武器：移除皮膚",
-        unlock_all = "解鎖全部", inverted = "反轉", favorited = "已收藏",
+        studs = "%.0f studs", studs_short = "%d studs", select_weapon = "select a weapon first",
+        apply = "apply", apply_all = "apply to all", language = "language",
+        cosmetic_title = "cosmetic changer", weapons = "weapons", cosmetics = "cosmetics",
+        filter_weapons = "filter weapons...", filter_cosmetics = "filter cosmetics...",
+        skin = "skin", wrap = "wrap", rclick_hint = "r-click weapon: remove skin",
+        unlock_all = "unlock all", inverted = "inverted", favorited = "favorited",
     },
     korean = {
-        studs = "%.0f ì¤í°ë", studs_short = "%d ì¤í°ë", select_weapon = "ë¬´ê¸°ë¥¼ ë¨¼ì  ì ííì¸ì",
-        apply = "ì ì©", apply_all = "ì ì²´ ì ì©", language = "ì¸ì´",
-        cosmetic_title = "ì½ì¤ë©í± ë³ê²½", weapons = "ë¬´ê¸°", cosmetics = "ì½ì¤ë©í±",
-        filter_weapons = "ë¬´ê¸° ê²ì...", filter_cosmetics = "ì½ì¤ë©í± ê²ì...",
-        skin = "ì¤í¨", wrap = "ë©", rclick_hint = "ì°í´ë¦­: ì¤í¨ ì ê±°",
-        unlock_all = "ì ì²´ í´ì ", inverted = "ë°ì ", favorited = "ì¦ê²¨ì°¾ê¸°",
+        studs = "%.0f 스터드", studs_short = "%d 스터드", select_weapon = "무기를 먼저 선택하세요",
+        apply = "적용", apply_all = "전체 적용", language = "언어",
+        cosmetic_title = "코스메틱 변경", weapons = "무기", cosmetics = "코스메틱",
+        filter_weapons = "무기 검색...", filter_cosmetics = "코스메틱 검색...",
+        skin = "스킨", wrap = "랩", rclick_hint = "우클릭: 스킨 제거",
+        unlock_all = "전체 해제", inverted = "반전", favorited = "즐겨찾기",
     },
     spanish = {
-        studs = "%.0f 格", studs_short = "%d 格", select_weapon = "selecciona un arma primero",
+        studs = "%.0f studs", studs_short = "%d studs", select_weapon = "selecciona un arma primero",
         apply = "aplicar", apply_all = "aplicar a todos", language = "idioma",
-        cosmetic_title = "cambiador de cosmÃ©ticos", weapons = "armas", cosmetics = "cosmÃ©ticos",
-        filter_weapons = "filtrar armas...", filter_cosmetics = "filtrar cosmÃ©ticos...",
-        skin = "皮膚", wrap = "包膜", rclick_hint = "clic derecho: quitar skin",
+        cosmetic_title = "cambiador de cosméticos", weapons = "armas", cosmetics = "cosméticos",
+        filter_weapons = "filtrar armas...", filter_cosmetics = "filtrar cosméticos...",
+        skin = "skin", wrap = "wrap", rclick_hint = "clic derecho: quitar skin",
         unlock_all = "desbloquear todo", inverted = "invertido", favorited = "favorito",
+    },
+    chinese = {
+        studs = "%.0f 距離", studs_short = "%d 距離", select_weapon = "請先選擇武器",
+        apply = "套用", apply_all = "套用至全部", language = "語言",
+        cosmetic_title = "外觀更換", weapons = "武器", cosmetics = "外觀",
+        filter_weapons = "搜尋武器...", filter_cosmetics = "搜尋外觀...",
+        skin = "皮膚", wrap = "包裝", rclick_hint = "右鍵武器：移除皮膚",
+        unlock_all = "解鎖全部", inverted = "反轉", favorited = "已收藏",
     },
 }
 getgenv().InstanceTranslateWeapon = function(name)
@@ -563,13 +724,13 @@ getgenv().InstanceL = function(key, ...)
     end
     return template
 end
-local InstanceFontHttp = game:GetService("HttpService")
-local InstanceFontSources = {
+InstanceFontHttp = game:GetService("HttpService")
+InstanceFontSources = {
     english = { file = "instance_ui_en.otf", fontFile = "instance_ui_en.font", name = "InstanceUI_En", url = "https://github.com/nyrus573l/esp-fonts/raw/refs/heads/main/fortnite.otf" },
     korean = { file = "instance_ui_ko.otf", fontFile = "instance_ui_ko.font", name = "InstanceUI_Ko", url = "https://github.com/googlefonts/noto-cjk/raw/main/Sans/OTF/Korean/NotoSansCJKkr-Regular.otf" },
     spanish = { file = "instance_ui_es.otf", fontFile = "instance_ui_es.font", name = "InstanceUI_Es", url = "https://github.com/nyrus573l/esp-fonts/raw/refs/heads/main/fortnite.otf" },
 }
-local function loadInstanceLanguageFont(lang)
+function loadInstanceLanguageFont(lang)
     lang = lang or getgenv().InstanceLanguage or "english"
     local src = InstanceFontSources[lang] or InstanceFontSources.english
     local ok, face = pcall(function()
@@ -700,7 +861,7 @@ getgenv().InstanceApplyHudFont = function(idx)
         end)
     end
 end
-local function alignInstanceMenuTabs()
+function alignInstanceMenuTabs()
     if not Window or not Window.Holder then return end
     local inner = Window.Holder:FindFirstChildOfClass("Frame")
     if not inner then return end
@@ -736,27 +897,27 @@ local function alignInstanceMenuTabs()
     end
 end
 task.defer(alignInstanceMenuTabs)
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Players           = game:GetService("Players")
-local Workspace         = game:GetService("Workspace")
-local Camera            = workspace.CurrentCamera
-local UserInputService  = game:GetService("UserInputService")
-local Utility           = instanceSafeRequire(ReplicatedStorage.Modules.Utility)
-local EnumLibrary       = instanceSafeRequire(ReplicatedStorage.Modules.EnumLibrary)
-local LocalPlayer       = Players.LocalPlayer
+ReplicatedStorage = game:GetService("ReplicatedStorage")
+Players = game:GetService("Players")
+Workspace = game:GetService("Workspace")
+Camera = workspace.CurrentCamera
+UserInputService = game:GetService("UserInputService")
+Utility = instanceSafeRequire(ReplicatedStorage.Modules.Utility)
+EnumLibrary = instanceSafeRequire(ReplicatedStorage.Modules.EnumLibrary)
+LocalPlayer = Players.LocalPlayer
 _G.AspectRatioSettings = _G.AspectRatioSettings or {
     Enabled = false,
     X = 13,
     Y = 10,
 }
-local function getAspectStretch()
+function getAspectStretch()
     local s = _G.AspectRatioSettings
     if s and s.Enabled then
         return s.X / s.Y
     end
     return 1
 end
-local function applyAspectToViewport(screenVec, cam)
+function applyAspectToViewport(screenVec, cam)
     local stretch = getAspectStretch()
     if stretch == 1 then
         return screenVec
@@ -768,7 +929,7 @@ local function applyAspectToViewport(screenVec, cam)
     local centerY = cam.ViewportSize.Y * 0.5
     return Vector3.new(screenVec.X, centerY + (screenVec.Y - centerY) * stretch, screenVec.Z)
 end
-local function worldToScreen(worldPos, cam)
+function worldToScreen(worldPos, cam)
     cam = cam or workspace.CurrentCamera
     if not cam or not worldPos then
         return nil, false
@@ -781,7 +942,7 @@ local function worldToScreen(worldPos, cam)
     end
     return applyAspectToViewport(v, cam), true
 end
-local function screenAnchor(xNorm, yNorm, cam)
+function screenAnchor(xNorm, yNorm, cam)
     cam = cam or workspace.CurrentCamera
     if not cam then
         return Vector2.zero
@@ -792,10 +953,10 @@ local function screenAnchor(xNorm, yNorm, cam)
     local y = centerY + (vs.Y * yNorm - centerY) * stretch
     return Vector2.new(vs.X * xNorm, y)
 end
-local function screenCenter(cam)
+function screenCenter(cam)
     return screenAnchor(0.5, 0.5, cam)
 end
-local function getUnstretchedCameraCFrame(cam)
+function getUnstretchedCameraCFrame(cam)
     cam = cam or workspace.CurrentCamera
     if not cam then
         return nil
@@ -818,26 +979,27 @@ getgenv().InstanceGetUnstretchedCameraCFrame = getUnstretchedCameraCFrame
 _G.Features = _G.Features or {}
 _G.Features.CrossbowSoundId = "rbxassetid://165946246"
 getgenv().InstanceCombatLastShotAt = getgenv().InstanceCombatLastShotAt or 0
-local function markCombatShot()
+function markCombatShot()
     getgenv().InstanceCombatLastShotAt = tick()
 end
 getgenv().InstanceMarkCombatShot = markCombatShot
 getgenv().InstanceWorldToScreenEsp = function(worldPos, cam)
     return worldToScreen(worldPos, cam)
 end
-local HitGroup
-local damageBillboardInfoCache = setmetatable({}, { __mode = "k" })
-local getDamageBillboardInfo
-local startProjectileBypass
-local stopProjectileBypass
+HitGroup = nil
+damageBillboardInfoCache = setmetatable({}, { __mode = "k" })
+getDamageBillboardInfo = nil
+startProjectileBypass = nil
+stopProjectileBypass = nil
 do
-local RightGroup = Tabs.Combat:AddLeftTabbox()
-local silenttab           = RightGroup:AddTab('靜默')
-local silentcustomization = RightGroup:AddTab('自訂')
-local AimbotGroup     = Tabs.Combat:AddRightTabbox()
-local aimbotTab       = AimbotGroup:AddTab('自瞄')
-local aimbotCustomTab = AimbotGroup:AddTab('自訂')
-local textureAssets, soundsassets, HPlist, restricteditems
+noirTabYield("戰鬥 · 靜默/自瞄")
+RightGroup = Tabs.Combat:AddLeftTabbox()
+silenttab = RightGroup:AddTab('靜默')
+silentcustomization = RightGroup:AddTab('Customization')
+AimbotGroup = Tabs.Combat:AddRightTabbox()
+aimbotTab = AimbotGroup:AddTab('自瞄')
+aimbotCustomTab = AimbotGroup:AddTab('Customization')
+textureAssets, soundsassets, HPlist, restricteditems = nil
 do
     restricteditems = {
         "Flamethrower","Fists","Battle Axe","Chainsaw","Katana","Knife",
@@ -915,9 +1077,9 @@ do
         "Neck","Back","Front","Closest","Random"
     }
 end
-local antikatana = false
-local katanausers = {}
-local function detectkatana()
+antikatana = false
+katanausers = {}
+function detectkatana()
     local lp = Players.LocalPlayer
     if not lp:FindFirstChild("PlayerScripts") then
         lp.PlayerScriptsAdded:Wait()
@@ -957,17 +1119,17 @@ local function detectkatana()
     end)
 end
 detectkatana()
-local function katanadeflect(player)
+function katanadeflect(player)
     return katanausers[player] == true
 end
-local function weaponstricted(weaponName)
+function weaponstricted(weaponName)
     if not weaponName then return false end
     for _, w in ipairs(restricteditems) do
         if weaponName == w then return true end
     end
     return false
 end
-local function curweap2()
+function curweap2()
     local vm = Workspace:FindFirstChild("ViewModels")
     if not vm then return nil end
     local fp = vm:FindFirstChild("FirstPerson")
@@ -981,14 +1143,14 @@ local function curweap2()
     end
     return nil
 end
-local fovScreenGui = Instance.new("ScreenGui")
+fovScreenGui = Instance.new("ScreenGui")
 fovScreenGui.Name            = "FOVScreenGui"
 fovScreenGui.DisplayOrder    = INSTANCE_GAMEPLAY_OVERLAY_ORDER
 fovScreenGui.ResetOnSpawn    = false
 fovScreenGui.IgnoreGuiInset  = true
 fovScreenGui.ZIndexBehavior  = Enum.ZIndexBehavior.Sibling
 fovScreenGui.Parent          = game.CoreGui
-local function buildfov(name, cfg)
+function buildfov(name, cfg)
     local container = Instance.new("Frame")
     container.Name                   = name
     container.BackgroundTransparency = 1
@@ -1043,7 +1205,7 @@ local function buildfov(name, cfg)
         strokegrad = strokegrad,
     }
 end
-local silentFOVCfg = {
+silentFOVCfg = {
     OutlineColor1       = Color3.fromRGB(255, 255, 255),
     OutlineColor2       = Color3.fromRGB(255, 255, 255),
     OutlineRotation     = 0,
@@ -1059,25 +1221,25 @@ local silentFOVCfg = {
     SpinOn              = false,
     SpinSpd             = 1,
 }
-local sFOV                = buildfov("SilentFOV", silentFOVCfg)
-local silentFOVContainer  = sFOV.container
-local silentFOVFill       = sFOV.fill
-local silentFOVFillGrad   = sFOV.fillgrad
-local silentFOVStroke     = sFOV.stroke
-local silentFOVStrokeGrad = sFOV.strokegrad
-local function silentlinegrad()
+sFOV = buildfov("SilentFOV", silentFOVCfg)
+silentFOVContainer = sFOV.container
+silentFOVFill = sFOV.fill
+silentFOVFillGrad = sFOV.fillgrad
+silentFOVStroke = sFOV.stroke
+silentFOVStrokeGrad = sFOV.strokegrad
+function silentlinegrad()
     silentFOVStrokeGrad.Color = ColorSequence.new({
         ColorSequenceKeypoint.new(0, silentFOVCfg.OutlineColor1),
         ColorSequenceKeypoint.new(1, silentFOVCfg.OutlineColor2),
     })
 end
-local function updsilentgrad()
+function updsilentgrad()
     silentFOVFillGrad.Color = ColorSequence.new({
         ColorSequenceKeypoint.new(0, silentFOVCfg.FilledColor1),
         ColorSequenceKeypoint.new(1, silentFOVCfg.FilledColor2),
     })
 end
-local aimbotFOVCfg = {
+aimbotFOVCfg = {
     OutlineColor1       = Color3.fromRGB(255, 255, 255),
     OutlineColor2       = Color3.fromRGB(255, 255, 255),
     OutlineRotation     = 0,
@@ -1093,30 +1255,30 @@ local aimbotFOVCfg = {
     SpinOn              = false,
     SpinSpd             = 1,
 }
-local aFOV                = buildfov("AimbotFOV", aimbotFOVCfg)
-local aimbotFOVContainer  = aFOV.container
-local aimbotFOVFill       = aFOV.fill
-local aimbotFOVFillGrad   = aFOV.fillgrad
-local aimbotFOVStroke     = aFOV.stroke
-local aimbotFOVStrokeGrad = aFOV.strokegrad
-local function updaimbotoutlinegrad()
+aFOV = buildfov("AimbotFOV", aimbotFOVCfg)
+aimbotFOVContainer = aFOV.container
+aimbotFOVFill = aFOV.fill
+aimbotFOVFillGrad = aFOV.fillgrad
+aimbotFOVStroke = aFOV.stroke
+aimbotFOVStrokeGrad = aFOV.strokegrad
+function updaimbotoutlinegrad()
     aimbotFOVStrokeGrad.Color = ColorSequence.new({
         ColorSequenceKeypoint.new(0, aimbotFOVCfg.OutlineColor1),
         ColorSequenceKeypoint.new(1, aimbotFOVCfg.OutlineColor2),
     })
 end
-local function updaimbotfillgrad()
+function updaimbotfillgrad()
     aimbotFOVFillGrad.Color = ColorSequence.new({
         ColorSequenceKeypoint.new(0, aimbotFOVCfg.FilledColor1),
         ColorSequenceKeypoint.new(1, aimbotFOVCfg.FilledColor2),
     })
 end
-local bulletTracer = { enabled=false, color=Color3.fromRGB(255,255,255), style="Line", glow=0, size=1, duration=3, fadeTime=0.5 }
-local DISABLE_TRACERS = false
-local hitSound     = { enabled=false, style="Rust HS", volume=0.5, pitch=1.0 }
-local localHitTargets = setmetatable({}, { __mode = "k" })
-local silentAim    = { enabled=false, hitPart="Head", fovRadius=60, autoShoot=false, followMuzzle=false, hitChance=100 }
-local aimbot       = {
+bulletTracer = { enabled=false, color=Color3.fromRGB(255,255,255), style="Line", glow=0, size=1, duration=3, fadeTime=0.5 }
+DISABLE_TRACERS = false
+hitSound = { enabled=false, style="Rust HS", volume=0.5, pitch=1.0 }
+localHitTargets = setmetatable({}, { __mode = "k" })
+silentAim = { enabled=false, hitPart="Head", fovRadius=60, autoShoot=false, followMuzzle=false, hitChance=100 }
+aimbot = {
     enabled = false,
     masterEnabled = false,
     keyMode = "toggle",
@@ -1130,18 +1292,18 @@ local aimbot       = {
     smoothCF = nil,
     visibleOnly = false,
 }
-local backshoot    = { enabled=false, connection=nil, target=nil, origCFrame=nil }
-local bulletTracers    = {}
-local lastShotTime     = 0
-local lastShootSoundAt = 0
-local shootCooldown    = 0.1
-local curtarget    = nil
-local targetlasthp = setmetatable({}, { __mode = "k" })
-local lastHitTime      = 0
+backshoot = { enabled=false, connection=nil, target=nil, origCFrame=nil }
+bulletTracers = {}
+lastShotTime = 0
+lastShootSoundAt = 0
+shootCooldown = 0.1
+curtarget = nil
+targetlasthp = setmetatable({}, { __mode = "k" })
+lastHitTime = 0
 Players.PlayerRemoving:Connect(function(player)
     targetlasthp[player] = nil
 end)
-local function muzzlepos()
+function muzzlepos()
     local vm = Workspace:FindFirstChild("ViewModels")
     if not vm then return nil end
     local fp = vm:FindFirstChild("FirstPerson")
@@ -1166,27 +1328,27 @@ local function muzzlepos()
     end
     return nil
 end
-local function screenpos2(worldPos)
+function screenpos2(worldPos)
     if not worldPos then return nil end
     local sp, ok = worldToScreen(worldPos, Camera)
     if not ok then return nil end
     return Vector2.new(sp.X, sp.Y)
 end
-local function silentfovcenter()
+function silentfovcenter()
     if silentAim.followMuzzle then
         local s = screenpos2(muzzlepos())
         if s then return s end
     end
     return screenCenter(Camera)
 end
-local function aimbotfovcenter()
+function aimbotfovcenter()
     if aimbot.followMuzzle then
         local s = screenpos2(muzzlepos())
         if s then return s end
     end
     return screenCenter(Camera)
 end
-local function makebullettracer(pos3, endPos, isHit)
+function makebullettracer(pos3, endPos, isHit)
     if DISABLE_TRACERS then return nil end
     if isHit then
         local mp = muzzlepos()
@@ -1274,7 +1436,7 @@ local function makebullettracer(pos3, endPos, isHit)
     table.insert(bulletTracers, t)
     return t
 end
-local function updateTracerGlow()
+function updateTracerGlow()
     for _, tr in ipairs(bulletTracers) do
         if tr and not tr.Is2D and tr.Line then
             local age = tick()-tr.CreatedTime
@@ -1296,7 +1458,7 @@ local function updateTracerGlow()
         end
     end
 end
-local function findShotMuzzlePosition()
+function findShotMuzzlePosition()
     local myChar = LocalPlayer.Character
     if not myChar then
         local cam = workspace.CurrentCamera
@@ -1347,16 +1509,16 @@ local function findShotMuzzlePosition()
     local root = myChar:FindFirstChild("HumanoidRootPart")
     return root and root.Position or Vector3.zero
 end
-local trackedAmmo = nil
-local bulletDetectConn = nil
-local projectileDetectConn = nil
-local vmSoundConn = nil
+trackedAmmo = nil
+bulletDetectConn = nil
+projectileDetectConn = nil
+vmSoundConn = nil
 _G.Features = _G.Features or {}
 _G.Features.DisableGunSounds = _G.Features.DisableGunSounds or false
-local function shootSoundsActive()
+function shootSoundsActive()
     return _G.Features.DisableGunSounds == true
 end
-local function restoreGunSoundVolumes()
+function restoreGunSoundVolumes()
     local function tryRestore(root)
         if not root then return end
         for _, d in ipairs(root:GetDescendants()) do
@@ -1385,10 +1547,10 @@ local function restoreGunSoundVolumes()
         tryRestore(char)
     end
 end
-local function bulletFeedbackActive()
+function bulletFeedbackActive()
     return bulletTracer.enabled
 end
-local function getFighterController()
+function getFighterController()
     local ps = LocalPlayer:FindFirstChild("PlayerScripts")
     if not ps then
         return nil
@@ -1407,7 +1569,7 @@ local function getFighterController()
     end
     return nil
 end
-local function getLocalEquippedAmmo()
+function getLocalEquippedAmmo()
     local ctrl = getFighterController()
     if ctrl and ctrl.LocalFighter and ctrl.LocalFighter.EquippedItem then
         local item = ctrl.LocalFighter.EquippedItem
@@ -1440,7 +1602,7 @@ local function getLocalEquippedAmmo()
     end
     return nil, nil
 end
-local function isProjectilePartName(name)
+function isProjectilePartName(name)
     if not name then
         return false
     end
@@ -1449,7 +1611,7 @@ local function isProjectilePartName(name)
         or name == "OuterProjectile"
         or name:find("Projectile", 1, true) ~= nil
 end
-local function isLikelyLocalProjectile(inst)
+function isLikelyLocalProjectile(inst)
     if not inst then
         return false
     end
@@ -1485,7 +1647,7 @@ local function isLikelyLocalProjectile(inst)
     end
     return false
 end
-local function isRivalsGunSound(sound)
+function isRivalsGunSound(sound)
     if typeof(sound) ~= "Instance" or not sound:IsA("Sound") then
         return false
     end
@@ -1516,7 +1678,7 @@ local function isRivalsGunSound(sound)
     end
     return false
 end
-local function silenceRivalsGunSound(sound)
+function silenceRivalsGunSound(sound)
     if not isRivalsGunSound(sound) then
         return
     end
@@ -1525,7 +1687,7 @@ local function silenceRivalsGunSound(sound)
     end)
     sound.Volume = 0
 end
-local function bindGunSoundMuteGuard(sound)
+function bindGunSoundMuteGuard(sound)
     if typeof(sound) ~= "Instance" or not sound:IsA("Sound") or sound:GetAttribute("InstanceShootSound") then
         return
     end
@@ -1558,7 +1720,7 @@ local function bindGunSoundMuteGuard(sound)
         silenceRivalsGunSound(sound)
     end
 end
-local function refreshGunSoundMute()
+function refreshGunSoundMute()
     if not shootSoundsActive() then
         return
     end
@@ -1584,7 +1746,7 @@ local function refreshGunSoundMute()
     end
 end
 getgenv().InstanceRefreshGunSoundMute = refreshGunSoundMute
-local function registerLocalShot(bypassCooldown)
+function registerLocalShot(bypassCooldown)
     local cw = curweap2()
     if not cw or weaponstricted(cw) then
         return
@@ -1596,7 +1758,7 @@ local function registerLocalShot(bypassCooldown)
     lastShotTime = now
     markCombatShot()
 end
-local function handleLocalShot(bypassCooldown)
+function handleLocalShot(bypassCooldown)
     registerLocalShot(bypassCooldown)
     local muzzlePos = findShotMuzzlePosition()
     local endPos
@@ -1622,7 +1784,7 @@ local function handleLocalShot(bypassCooldown)
     makebullettracer(muzzlePos, endPos, hitInstance ~= nil)
 end
 getgenv().InstanceHandleLocalShot = handleLocalShot
-local function startAmmoBulletDetection()
+function startAmmoBulletDetection()
     if bulletDetectConn then
         return
     end
@@ -1656,7 +1818,7 @@ local function startAmmoBulletDetection()
         end)
     end)
 end
-local function bindProjectileImpactDetection(projectile)
+function bindProjectileImpactDetection(projectile)
     if not projectile then
         return
     end
@@ -1691,7 +1853,7 @@ local function bindProjectileImpactDetection(projectile)
         bindPart(child)
     end
 end
-local function startProjectileBulletDetection()
+function startProjectileBulletDetection()
     if projectileDetectConn then
         return
     end
@@ -1709,7 +1871,7 @@ local function startProjectileBulletDetection()
         end)
     end)
 end
-local function bindCombatShotSounds(root)
+function bindCombatShotSounds(root)
     if not root then
         return
     end
@@ -1719,8 +1881,8 @@ local function bindCombatShotSounds(root)
         end
     end
 end
-local realShotHookInstalled = false
-local function setupShootDetection()
+realShotHookInstalled = false
+function setupShootDetection()
     if realShotHookInstalled then
         return
     end
@@ -1766,7 +1928,7 @@ local function setupShootDetection()
     refreshGunSoundMute()
 end
 task.defer(setupShootDetection)
-local function playHS()
+function playHS()
     local id = soundsassets[hitSound.style]
     if not id then return end
     local snd    = Instance.new("Sound")
@@ -1787,7 +1949,7 @@ local function playHS()
         game:GetService("Debris"):AddItem(snd.Parent, 5)
     end
 end
-local function checkForHit()
+function checkForHit()
     if not curtarget then return end
     local char = curtarget
     if not char or not char.Parent then return end
@@ -1824,6 +1986,7 @@ local function checkForHit()
     targetlasthp[tp] = hum.Health
 end
 RunService.RenderStepped:Connect(function()
+    if not silentFOVContainer or not aimbotFOVContainer then return end
     local showSilentFOV = silentFOVContainer.Visible
     local showAimbotFOV = aimbotFOVContainer.Visible
     local hasTracers     = #bulletTracers > 0
@@ -1920,7 +2083,7 @@ RunService.RenderStepped:Connect(function()
     end
     checkForHit()
 end)
-local function hitpartfromname(target, partName)
+function hitpartfromname(target, partName)
     local fc = function(n) return target:FindFirstChild(n) end
     if     partName == "Head"             then return fc("Head")
     elseif partName == "HumanoidRootPart" then return fc("HumanoidRootPart")
@@ -1966,12 +2129,12 @@ local function hitpartfromname(target, partName)
     end
     return target:FindFirstChild("HumanoidRootPart")
 end
-local function shouldHitTarget()
+function shouldHitTarget()
     if silentAim.hitChance >= 100 then return true end
     if silentAim.hitChance <= 0   then return false end
     return math.random(1, 100) <= silentAim.hitChance
 end
-local function closestinfov(radius, center)
+function closestinfov(radius, center)
     local closest, closestDist = nil, math.huge
     local cam = Camera
     local playersList = Players:GetPlayers()
@@ -2001,15 +2164,15 @@ local function closestinfov(radius, center)
     end
     return closest
 end
-local function closestplayerinfov(radius)
+function closestplayerinfov(radius)
     local c = closestinfov(radius, silentfovcenter())
     curtarget = c
     return c
 end
-local localFighter   = nil
-local lastFireTime   = 0
-local fireCooldown   = 0.05
-local function firesilent()
+localFighter = nil
+lastFireTime = 0
+fireCooldown = 0.05
+function firesilent()
     if not silentAim.enabled then return end
     local cw = curweap2()
     if cw and weaponstricted(cw) then return end
@@ -2048,6 +2211,19 @@ local function firesilent()
             nil
         )
     end)
+    getgenv().InstanceCombatLastShotAt = now
+    if tp then
+        local hum = closest:FindFirstChildOfClass("Humanoid")
+        if hum and recordLocalHitTarget then
+            pcall(recordLocalHitTarget, tp, hum, silentAim.hitPart or part.Name)
+        end
+        if ragePerf and ragePerf.hitPartByPlayer then
+            ragePerf.hitPartByPlayer[tp] = silentAim.hitPart or part.Name
+        end
+        if ragePerf and ragePerf.lastHitAtByPlayer then
+            ragePerf.lastHitAtByPlayer[tp] = now
+        end
+    end
 end
 RunService.Heartbeat:Connect(function()
     if silentAim.enabled then
@@ -2061,7 +2237,7 @@ repeat task.wait(0.1) until LocalPlayer.Parent
 repeat task.wait(0.1) until LocalPlayer:FindFirstChild("PlayerScripts")
 task.wait(0.8)
 LocalPlayer:WaitForChild("PlayerScripts", 10)
-local camController
+camController = nil
 pcall(function()
     local ctrl = LocalPlayer.PlayerScripts:WaitForChild("Controllers", 10)
     local cm   = ctrl:FindFirstChild("CameraController")
@@ -2072,11 +2248,11 @@ pcall(function()
         localFighter = fc.LocalFighter
     end
 end)
-local function clearAimbotLock()
+function clearAimbotLock()
     aimbot.lockedTarget = nil
     aimbot.smoothCF = nil
 end
-local function getAimbotScreenPoint()
+function getAimbotScreenPoint()
     if aimbot.followMuzzle then
         return aimbotfovcenter()
     end
@@ -2093,7 +2269,7 @@ local function getAimbotScreenPoint()
     local loc = UserInputService:GetMouseLocation()
     return Vector2.new(loc.X, loc.Y)
 end
-local function isTargetVisible(targetPart, myRoot)
+function isTargetVisible(targetPart, myRoot)
     if not targetPart or not targetPart.Parent then return false end
     local cacheKey = targetPart
     local cached = visibilityCache[cacheKey]
@@ -2121,7 +2297,7 @@ task.spawn(function()
         end
     end
 end)
-local function closesttocursor()
+function closesttocursor()
     local best, bestDist = nil, aimbot.fovRadius
     local mp = getAimbotScreenPoint()
     if not mp then
@@ -2158,7 +2334,7 @@ local function closesttocursor()
     end
     return best
 end
-local function getAimbotLerpAlpha(dt)
+function getAimbotLerpAlpha(dt)
     local smoothness = math.clamp(tonumber(aimbot.smoothness) or 2, 0.1, 10)
     local curve = aimbot.aimCurve or "Linear"
     local speed = 6 / smoothness
@@ -2184,12 +2360,21 @@ local function getAimbotLerpAlpha(dt)
     end
     return math.clamp(speed * dt, 0, 1)
 end
-local AIMBOT_RENDER_BIND = "InstanceAimbotUpdate"
-local aimbotConnection
-local aimbotUsingBind = false
-local function stepAimbot(dt)
+AIMBOT_RENDER_BIND = "InstanceAimbotUpdate"
+aimbotConnection = nil
+aimbotUsingBind = false
+function stepAimbot(dt)
     dt = dt or (1 / 240)
-    if not aimbot.enabled then
+    -- Master toggle must be on; only aim while holding right mouse button
+    if not aimbot.masterEnabled then
+        clearAimbotLock()
+        return
+    end
+    local holdingRMB = false
+    pcall(function()
+        holdingRMB = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+    end)
+    if not holdingRMB then
         clearAimbotLock()
         return
     end
@@ -2233,7 +2418,7 @@ local function stepAimbot(dt)
         end)
     end
 end
-local function updaimbot()
+function updaimbot()
     if aimbotConnection then
         aimbotConnection:Disconnect()
         aimbotConnection = nil
@@ -2245,7 +2430,7 @@ local function updaimbot()
         aimbotUsingBind = false
     end
     aimbotFOVContainer.Visible = aimbot.showFov
-    if not aimbot.enabled then
+    if not aimbot.masterEnabled then
         clearAimbotLock()
         return
     end
@@ -2259,7 +2444,7 @@ local function updaimbot()
         aimbotConnection = RunService.RenderStepped:Connect(stepAimbot)
     end
 end
-local function closestplayerbs()
+function closestplayerbs()
     local best, bestD = nil, math.huge
     local sc = screenCenter(Camera)
     for _, player in Players:GetPlayers() do
@@ -2276,7 +2461,7 @@ local function closestplayerbs()
     end
     return best
 end
-local function backshoot2()
+function backshoot2()
     if backshoot.connection then backshoot.connection:Disconnect() end
     backshoot.connection = RunService.Heartbeat:Connect(function()
         local myChar = LocalPlayer.Character
@@ -2288,11 +2473,11 @@ local function backshoot2()
         myChar.HumanoidRootPart.CFrame = CFrame.new(behind, tr.Position)
     end)
 end
-local function stopbs()
+function stopbs()
     if backshoot.connection then backshoot.connection:Disconnect(); backshoot.connection=nil end
 end
-local backshootCheckConn = nil
-local function startBackshootMonitor()
+backshootCheckConn = nil
+function startBackshootMonitor()
     if backshootCheckConn then return end
     backshootCheckConn = RunService.Heartbeat:Connect(function()
         if not backshoot.target then
@@ -2378,14 +2563,14 @@ task.spawn(function()
     end
 end)
 silenttab:AddToggle("SilentAim", {
-    Text     = "啟用",
+    Text = "啟用",
     Default  = false,
     Callback = function(val)
         silentAim.enabled = val
         if not val then curtarget = nil end
     end
 }):AddKeyPicker("SilentAimKey", {
-    Text     = "靜默瞄準",
+    Text = "靜默自瞄",
     Default  = "None",
     Mode     = "Toggle",
     NoUI     = true,
@@ -2396,7 +2581,7 @@ silenttab:AddToggle("SilentAim", {
     end
 })
 silenttab:AddToggle("BackshootToggle", {
-    Text     = "背射",
+    Text = "背後射擊",
     Default  = false,
     Callback = function(val)
         backshoot.enabled = val
@@ -2418,7 +2603,7 @@ silenttab:AddToggle("BackshootToggle", {
         end
     end
 }):AddKeyPicker("SelectTargetKey", {
-    Text     = "背射",
+    Text = "背後射擊",
     Default  = "None",
     Mode     = "Toggle",
     NoUI     = true,
@@ -2446,12 +2631,12 @@ silenttab:AddToggle("BackshootToggle", {
     end
 })
 silenttab:AddToggle("AntiKatana", {
-    Text     = "反武士刀",
+    Text = "反武士刀",
     Default  = false,
     Callback = function(val) antikatana = val end
 })
 silenttab:AddSlider("HitChance", {
-    Text     = "命中機率",
+    Text = "命中率",
     Default  = 100,
     Min      = 0,
     Max      = 100,
@@ -2460,39 +2645,39 @@ silenttab:AddSlider("HitChance", {
     Callback = function(val) silentAim.hitChance = val end
 })
 silenttab:AddDropdown("HitPartDropdown", {
-    Text     = "命中部位",
+    Text = "命中部位",
     Default  = "Head",
     Values   = HPlist,
     Callback = function(val) silentAim.hitPart = val end
 })
 silentcustomization:AddToggle("ShowFOV", {
-    Text     = "顯示 FOV",
+    Text = "顯示 FOV",
     Default  = false,
     Callback = function(val) silentFOVContainer.Visible = val end
 }):AddColorPicker("FOVOutlineColor1", {
     Default  = Color3.fromRGB(255, 255, 255),
-    Title    = "外框顏色 1",
+    Title = "描邊顏色 1",
     Callback = function(val) silentFOVCfg.OutlineColor1 = val; silentlinegrad() end
 }):AddColorPicker("FOVOutlineColor2", {
     Default  = Color3.fromRGB(255, 255, 255),
-    Title    = "外框顏色 2",
+    Title = "描邊顏色 2",
     Callback = function(val) silentFOVCfg.OutlineColor2 = val; silentlinegrad() end
 })
 silentcustomization:AddToggle("SilentFOVFilled", {
-    Text     = "FOV 填充",
+    Text = "FOV 填充",
     Default  = false,
     Callback = function(val) silentFOVCfg.FilledEnabled = val; silentFOVFill.Visible = val end
 }):AddColorPicker("SilentFOVFillColor1", {
     Default  = Color3.fromRGB(255, 255, 255),
-    Title    = "填充顏色 1",
+    Title = "填充顏色 1",
     Callback = function(val) silentFOVCfg.FilledColor1 = val; updsilentgrad() end
 }):AddColorPicker("SilentFOVFillColor2", {
     Default  = Color3.fromRGB(0, 0, 0),
-    Title    = "填充顏色 2",
+    Title = "填充顏色 2",
     Callback = function(val) silentFOVCfg.FilledColor2 = val; updsilentgrad() end
 })
 silentcustomization:AddToggle("SilentFOVFillAnimated", {
-    Text     = "動態填充",
+    Text = "動畫填充",
     Default  = false,
     Callback = function(val)
         silentFOVCfg.FilledAnimated = val
@@ -2500,7 +2685,7 @@ silentcustomization:AddToggle("SilentFOVFillAnimated", {
     end
 })
 silentcustomization:AddSlider("FOVRadius", {
-    Text     = "FOV 半徑",
+    Text = "FOV 半徑",
     Default  = 100,
     Min      = 10,
     Max      = 750,
@@ -2509,7 +2694,7 @@ silentcustomization:AddSlider("FOVRadius", {
     Callback = function(val) silentAim.fovRadius = val end
 })
 silentcustomization:AddSlider("SilentFOVOutlineThickness", {
-    Text     = "外框粗細",
+    Text = "描邊粗細",
     Default  = 1.5,
     Min      = 0.5,
     Max      = 5,
@@ -2518,7 +2703,7 @@ silentcustomization:AddSlider("SilentFOVOutlineThickness", {
     Callback = function(val) silentFOVCfg.OutlineThickness = val; silentFOVStroke.Thickness = val end
 })
 silentcustomization:AddSlider("SilentFOVOutlineTransparency", {
-    Text     = "外框透明度",
+    Text = "描邊透明度",
     Default  = 0,
     Min      = 0,
     Max      = 1,
@@ -2527,7 +2712,7 @@ silentcustomization:AddSlider("SilentFOVOutlineTransparency", {
     Callback = function(val) silentFOVCfg.OutlineTransparency = val; silentFOVStroke.Transparency = val end
 })
 silentcustomization:AddSlider("SilentFOVOutlineRotation", {
-    Text     = "外框旋轉",
+    Text = "描邊旋轉",
     Default  = 0,
     Min      = 0,
     Max      = 360,
@@ -2536,7 +2721,7 @@ silentcustomization:AddSlider("SilentFOVOutlineRotation", {
     Callback = function(val) silentFOVCfg.OutlineRotation = val; silentFOVStrokeGrad.Rotation = val end
 })
 silentcustomization:AddSlider("SilentFOVFillTransparency", {
-    Text     = "填充透明度",
+    Text = "填充透明度",
     Default  = 0.7,
     Min      = 0,
     Max      = 1,
@@ -2545,7 +2730,7 @@ silentcustomization:AddSlider("SilentFOVFillTransparency", {
     Callback = function(val) silentFOVCfg.FilledTransparency = val; silentFOVFill.BackgroundTransparency = val end
 })
 silentcustomization:AddSlider("SilentFOVFillRotation", {
-    Text     = "填充旋轉",
+    Text = "填充旋轉",
     Default  = 0,
     Min      = 0,
     Max      = 360,
@@ -2557,7 +2742,7 @@ silentcustomization:AddSlider("SilentFOVFillRotation", {
     end
 })
 silentcustomization:AddSlider("SilentFOVFillSpeed", {
-    Text     = "填充速度",
+    Text = "填充速度",
     Default  = 1,
     Min      = 0.1,
     Max      = 10,
@@ -2566,7 +2751,7 @@ silentcustomization:AddSlider("SilentFOVFillSpeed", {
     Callback = function(val) silentFOVCfg.FilledSpeed = val end
 })
 silentcustomization:AddToggle("SilentFOVSpin", {
-    Text     = "FOV 旋轉",
+    Text = "FOV 旋轉",
     Default  = false,
     Callback = function(val)
         silentFOVCfg.SpinOn = val
@@ -2579,7 +2764,7 @@ silentcustomization:AddToggle("SilentFOVSpin", {
     end
 })
 silentcustomization:AddSlider("SilentFOVSpinSpd", {
-    Text     = "旋轉速度",
+    Text = "旋轉速度",
     Default  = 1,
     Min      = 0.1,
     Max      = 10,
@@ -2588,7 +2773,7 @@ silentcustomization:AddSlider("SilentFOVSpinSpd", {
     Callback = function(val) silentFOVCfg.SpinSpd = val end
 })
 silentcustomization:AddToggle("SilentFOVFollowMuzzle", {
-    Text     = "跟隨槍口",
+    Text = "跟隨槍口",
     Default  = false,
     Callback = function(val) silentAim.followMuzzle = val end
 })
@@ -2597,56 +2782,16 @@ aimbotTab:AddToggle("AimbotToggle", {
     Default = false,
     Callback = function(val)
         aimbot.masterEnabled = val
+        aimbot.enabled = val
         if not val then
-            aimbot.enabled = false
-            clearAimbotLock()
-            updaimbot()
-        else
-            local picker = Options and Options.AimbotKey
-            if picker and picker.Mode == "Toggle" then
-                aimbot.enabled = true
-            end
-            updaimbot()
-        end
-    end
-}):AddKeyPicker("AimbotKey", {
-    Text = "自瞄",
-    Default = "None",
-    Mode = "Toggle",
-    NoUI = true,
-    SyncToggleState = false,
-    Modes = { "Toggle", "Hold" },
-    Callback = function(state)
-        local picker = Options and Options.AimbotKey
-        if not picker or picker.Mode ~= "Toggle" or not aimbot.masterEnabled then return end
-        aimbot.enabled = state
-        if not state then
             clearAimbotLock()
         end
         updaimbot()
     end
 })
-RunService.RenderStepped:Connect(function()
-    local picker = Options and Options.AimbotKey
-    if not picker then return end
-    local mode = picker.Mode and string.lower(picker.Mode) or "toggle"
-    if mode ~= aimbot.keyMode then
-        aimbot.keyMode = mode
-        aimbot.enabled = false
-        clearAimbotLock()
-        updaimbot()
-    end
-    if mode ~= "hold" or not aimbot.masterEnabled then return end
-    local held = picker:GetState()
-    if held == aimbot.enabled then return end
-    aimbot.enabled = held
-    if not held then
-        clearAimbotLock()
-    end
-    updaimbot()
-end)
+-- Aim only while holding RMB (handled inside stepAimbot)
 aimbotTab:AddToggle("AimbotVisibleOnly", {
-    Text = "僅可見目標",
+    Text = "僅可見",
     Default = false,
     Callback = function(val)
         aimbot.visibleOnly = val
@@ -2672,73 +2817,73 @@ aimbotTab:AddDropdown("AimbotCurve", {
     end
 })
 aimbotTab:AddDropdown("AimbotHitPart", {
-    Text="命中部位", Default="Head",
+    Text = "命中部位", Default="Head",
     Values={"Head","HumanoidRootPart","Torso","UpperTorso","LowerTorso"},
     Callback=function(val) aimbot.targetPart=val end
 })
 aimbotCustomTab:AddToggle("ShowAimbotFOV", {
-    Text="顯示 FOV", Default=false,
+    Text = "顯示 FOV", Default=false,
     Callback=function(val)
         aimbot.showFov=val
         aimbotFOVContainer.Visible=val
     end
 }):AddColorPicker("AimbotFOVOutlineColor1", {
-    Default=Color3.fromRGB(255,255,255), Title="外框顏色 1",
+    Default=Color3.fromRGB(255,255,255), Title = "描邊顏色 1",
     Callback=function(val) aimbotFOVCfg.OutlineColor1=val; updaimbotoutlinegrad() end
 }):AddColorPicker("AimbotFOVOutlineColor2", {
-    Default=Color3.fromRGB(255,255,255), Title="外框顏色 2",
+    Default=Color3.fromRGB(255,255,255), Title = "描邊顏色 2",
     Callback=function(val) aimbotFOVCfg.OutlineColor2=val; updaimbotoutlinegrad() end
 })
 aimbotCustomTab:AddToggle("AimbotFOVFilled", {
-    Text="FOV 填充", Default=false,
+    Text = "FOV 填充", Default=false,
     Callback=function(val) aimbotFOVCfg.FilledEnabled=val; aimbotFOVFill.Visible=val end
 }):AddColorPicker("AimbotFOVFillColor1", {
-    Default=Color3.fromRGB(255, 255, 255), Title="填充顏色 1",
+    Default=Color3.fromRGB(255, 255, 255), Title = "填充顏色 1",
     Callback=function(val) aimbotFOVCfg.FilledColor1=val; updaimbotfillgrad() end
 }):AddColorPicker("AimbotFOVFillColor2", {
-    Default=Color3.fromRGB(0,0,0), Title="填充顏色 2",
+    Default=Color3.fromRGB(0,0,0), Title = "填充顏色 2",
     Callback=function(val) aimbotFOVCfg.FilledColor2=val; updaimbotfillgrad() end
 })
 aimbotCustomTab:AddToggle("AimbotFOVFillAnimated", {
-    Text="動態填充", Default=false,
+    Text = "動畫填充", Default=false,
     Callback=function(val)
         aimbotFOVCfg.FilledAnimated=val
         if not val then aimbotFOVFillGrad.Rotation=aimbotFOVCfg.FilledRotation end
     end
 })
 aimbotCustomTab:AddSlider("AimbotFOV", {
-    Text="FOV 半徑", Default=60, Min=10, Max=1000, Rounding=0, Compact=true,
+    Text = "FOV 半徑", Default=60, Min=10, Max=1000, Rounding=0, Compact=true,
     Callback=function(val) aimbot.fovRadius=val end
 })
 aimbotCustomTab:AddSlider("AimbotFOVOutlineThickness", {
-    Text="外框粗細", Default=1.5, Min=0.5, Max=5, Rounding=1, Compact=true,
+    Text = "描邊粗細", Default=1.5, Min=0.5, Max=5, Rounding=1, Compact=true,
     Callback=function(val) aimbotFOVCfg.OutlineThickness=val; aimbotFOVStroke.Thickness=val end
 })
 aimbotCustomTab:AddSlider("AimbotFOVOutlineTransparency", {
-    Text="外框透明度", Default=0, Min=0, Max=1, Rounding=2, Compact=true,
+    Text = "描邊透明度", Default=0, Min=0, Max=1, Rounding=2, Compact=true,
     Callback=function(val) aimbotFOVCfg.OutlineTransparency=val; aimbotFOVStroke.Transparency=val end
 })
 aimbotCustomTab:AddSlider("AimbotFOVOutlineRotation", {
-    Text="外框旋轉", Default=0, Min=0, Max=360, Rounding=0, Compact=true,
+    Text = "描邊旋轉", Default=0, Min=0, Max=360, Rounding=0, Compact=true,
     Callback=function(val) aimbotFOVCfg.OutlineRotation=val; aimbotFOVStrokeGrad.Rotation=val end
 })
 aimbotCustomTab:AddSlider("AimbotFOVFillTransparency", {
-    Text="填充透明度", Default=0.7, Min=0, Max=1, Rounding=2, Compact=true,
+    Text = "填充透明度", Default=0.7, Min=0, Max=1, Rounding=2, Compact=true,
     Callback=function(val) aimbotFOVCfg.FilledTransparency=val; aimbotFOVFill.BackgroundTransparency=val end
 })
 aimbotCustomTab:AddSlider("AimbotFOVFillRotation", {
-    Text="填充旋轉", Default=0, Min=0, Max=360, Rounding=0, Compact=true,
+    Text = "填充旋轉", Default=0, Min=0, Max=360, Rounding=0, Compact=true,
     Callback=function(val)
         aimbotFOVCfg.FilledRotation=val
         if not aimbotFOVCfg.FilledAnimated then aimbotFOVFillGrad.Rotation=val end
     end
 })
 aimbotCustomTab:AddSlider("AimbotFOVFillSpeed", {
-    Text="填充速度", Default=1, Min=0.1, Max=10, Rounding=1, Compact=true,
+    Text = "填充速度", Default=1, Min=0.1, Max=10, Rounding=1, Compact=true,
     Callback=function(val) aimbotFOVCfg.FilledSpeed=val end
 })
 aimbotCustomTab:AddToggle("AimbotFOVSpin", {
-    Text="FOV 旋轉", Default=false,
+    Text = "FOV 旋轉", Default=false,
     Callback=function(val)
         aimbotFOVCfg.SpinOn=val
         if not val then
@@ -2750,22 +2895,23 @@ aimbotCustomTab:AddToggle("AimbotFOVSpin", {
     end
 })
 aimbotCustomTab:AddSlider("AimbotFOVSpinSpd", {
-    Text="旋轉速度", Default=1, Min=0.1, Max=10, Rounding=1, Compact=true,
+    Text = "旋轉速度", Default=1, Min=0.1, Max=10, Rounding=1, Compact=true,
     Callback=function(val) aimbotFOVCfg.SpinSpd=val end
 })
 aimbotCustomTab:AddToggle("AimbotFOVFollowMuzzle", {
-    Text="跟隨槍口", Default=false,
+    Text = "跟隨槍口", Default=false,
     Callback=function(val) aimbot.followMuzzle=val end
 })
 updaimbot()
 setupShootDetection()
 do
-local LeftGroup = Tabs.Combat:AddLeftGroupbox("槍械")
-local Players = game:GetService("Players")
-local LocalPlayer = Players.LocalPlayer
-local RS = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
+noirTabYield("戰鬥 · 槍械")
+LeftGroup = Tabs.Combat:AddLeftGroupbox("槍械")
+Players = game:GetService("Players")
+LocalPlayer = Players.LocalPlayer
+RS = game:GetService("ReplicatedStorage")
+RunService = game:GetService("RunService")
+Workspace = game:GetService("Workspace")
 getgenv().CombatMods = {
     RapidFire = false,
     NoSpread = false,
@@ -2849,8 +2995,8 @@ task.spawn(function()
         end
     end
 end)
-local muzzleflashconn = nil
-local function nomuzzleflash()
+muzzleflashconn = nil
+function nomuzzleflash()
     local viewModels = Workspace:FindFirstChild("ViewModels")
     if viewModels then
         local firstPerson = viewModels:FindFirstChild("FirstPerson")
@@ -2891,21 +3037,21 @@ LeftGroup:AddToggle("NoCooldown", {
     end
 })
 LeftGroup:AddToggle("NoSpread", {
-    Text = "無擴散",
+    Text = "無散射",
     Default = false,
     Callback = function(val)
         getgenv().CombatMods.NoSpread = val
     end
 })
 LeftGroup:AddToggle("NoRecoil", {
-    Text = "無後座",
+    Text = "無後座力",
     Default = false,
     Callback = function(val)
         getgenv().CombatMods.NoRecoil = val
     end
 })
 LeftGroup:AddToggle("MaxAccuracy", {
-    Text = "最高精準",
+    Text = "最大精準",
     Default = false,
     Callback = function(val)
         getgenv().CombatMods.MaxAccuracy = val
@@ -2919,7 +3065,7 @@ LeftGroup:AddToggle("RapidAttack", {
     end
 })
 LeftGroup:AddToggle("NoMuzzleFlash", {
-    Text = "無槍口火焰",
+    Text = "無槍口火光",
     Default = false,
     Callback = function(val)
         if val then
@@ -2937,6 +3083,7 @@ LeftGroup:AddToggle("NoMuzzleFlash", {
     end
 })
 end
+noirTabYield("世界 · 擊中")
 HitGroup = Tabs.World:AddRightTabbox()
 getDamageBillboardInfo = function(obj)
     local cached = damageBillboardInfoCache[obj]
@@ -2970,18 +3117,18 @@ getDamageBillboardInfo = function(obj)
     return info
 end
 (function()
-local HttpService = game:GetService("HttpService")
-local TweenService = game:GetService("TweenService")
-local fonts = {}
+HttpService = game:GetService("HttpService")
+TweenService = game:GetService("TweenService")
+fonts = {}
 fonts.main = getgenv().InstanceUIFont or Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Black)
-local hitEffectsTab = HitGroup:AddTab('擊中特效')
-local hitEffectEnabled = false
-local hitEffectColor = Color3.fromRGB(159, 133, 195)
-local hitEffectStyle = {Particles = true}
-local hitEffectFloatSpeed = 7
-local hitEffectAliveTime = 2.8
-local hitEffectAliveScale = 1
-local hitEffectsToggle = hitEffectsTab:AddToggle("HitEffects", {
+hitEffectsTab = HitGroup:AddTab('擊中特效')
+hitEffectEnabled = false
+hitEffectColor = Color3.fromRGB(159, 133, 195)
+hitEffectStyle = {Particles = true}
+hitEffectFloatSpeed = 7
+hitEffectAliveTime = 2.8
+hitEffectAliveScale = 1
+hitEffectsToggle = hitEffectsTab:AddToggle("HitEffects", {
     Text = "啟用",
     Default = false,
     Callback = function(val)
@@ -2995,7 +3142,7 @@ hitEffectsToggle:AddColorPicker("HitEffectColorPicker", {
         hitEffectColor = val
     end
 })
-local hitEffectDepBox = hitEffectsTab:AddDependencyBox()
+hitEffectDepBox = hitEffectsTab:AddDependencyBox()
 hitEffectDepBox:AddSlider("HitEffectFloatSpeed", {
     Text = "漂浮速度",
     Default = 7,
@@ -3012,7 +3159,7 @@ hitEffectDepBox:AddSlider("HitEffectAliveTime", {
     Min = 0.5,
     Max = 8,
     Rounding = 1,
-    Suffix = "秒",
+    Suffix = "s",
     Callback = function(val)
         hitEffectAliveTime = val
         hitEffectAliveScale = val / 2.8
@@ -3034,7 +3181,7 @@ hitEffectsTab:AddDropdown("HitEffectStyleDropdown", {
         hitEffectStyle = val
     end
 })
-local function getHitEffectPart(adornee)
+function getHitEffectPart(adornee)
     if adornee:IsA("BasePart") then
         return adornee
     elseif adornee:IsA("Attachment") then
@@ -3043,7 +3190,7 @@ local function getHitEffectPart(adornee)
         return adornee.PrimaryPart
     end
 end
-local function blendHitColor(base, amount)
+function blendHitColor(base, amount)
     amount = amount or 0.35
     return Color3.new(
         math.clamp(base.R + amount, 0, 1),
@@ -3051,7 +3198,7 @@ local function blendHitColor(base, amount)
         math.clamp(base.B + amount * 0.25, 0, 1)
     )
 end
-local function darkenHitColor(base, amount)
+function darkenHitColor(base, amount)
     amount = amount or 0.45
     return Color3.new(
         math.clamp(base.R - amount, 0, 1),
@@ -3059,13 +3206,13 @@ local function darkenHitColor(base, amount)
         math.clamp(base.B - amount * 0.5, 0, 1)
     )
 end
-local function getHitEffectAliveScale()
+function getHitEffectAliveScale()
     return hitEffectAliveScale
 end
-local function scaleHitDuration(seconds)
+function scaleHitDuration(seconds)
     return seconds * getHitEffectAliveScale()
 end
-local function each_style(callback)
+function each_style(callback)
     local styles = hitEffectStyle
     if type(styles) ~= "table" then
         callback(styles)
@@ -3083,7 +3230,7 @@ local function each_style(callback)
         end
     end
 end
-local function spawnHitRing(targetPart, color, config)
+function spawnHitRing(targetPart, color, config)
     config = config or {}
     local ring = Instance.new("Part")
     ring.Name = config.Name or "HitRing"
@@ -3110,7 +3257,7 @@ local function spawnHitRing(targetPart, color, config)
     end)
     return ring
 end
-local function spawnHitFlash(targetPart, color, brightness, range, duration)
+function spawnHitFlash(targetPart, color, brightness, range, duration)
     duration = scaleHitDuration(duration or 0.35)
     local light = Instance.new("PointLight")
     light.Name = "HitFlash"
@@ -3126,7 +3273,7 @@ local function spawnHitFlash(targetPart, color, brightness, range, duration)
         if light and light.Parent then light:Destroy() end
     end)
 end
-local function spawnHitEmitter(targetPart, config)
+function spawnHitEmitter(targetPart, config)
     if getActiveParticles() >= MAX_ACTIVE_PARTICLES then
         return nil
     end
@@ -3165,7 +3312,7 @@ local function spawnHitEmitter(targetPart, config)
         if emitter and emitter.Parent then emitter:Destroy() end
     end)
 end
-local function particledesign(adornee, color)
+function particledesign(adornee, color)
     color = color or hitEffectColor
     local targetPart = getHitEffectPart(adornee)
     if not targetPart or not targetPart:IsA("BasePart") then return end
@@ -3203,18 +3350,18 @@ local function particledesign(adornee, color)
         if emitter and emitter.Parent then emitter:Destroy() end
     end)
 end
-local activeposes = {}
-local MIN_DIST = 5.5
-local MAX_ACTIVE_HIT_EFFECTS = 45
-local MAX_ACTIVE_PARTICLES = 120
-local maxEffectsReached = false
-local X_MIN, X_MAX = -10, 10
-local Y_MIN, Y_MAX = 1, 8
-local Z_MIN, Z_MAX = -4, 4
-local function randFloat(min, max)
+activeposes = {}
+MIN_DIST = 5.5
+MAX_ACTIVE_HIT_EFFECTS = 45
+MAX_ACTIVE_PARTICLES = 120
+maxEffectsReached = false
+X_MIN, X_MAX = -10, 10
+Y_MIN, Y_MAX = 1, 8
+Z_MIN, Z_MAX = -4, 4
+function randFloat(min, max)
     return min + math.random() * (max - min)
 end
-local function pickpos(key)
+function pickpos(key)
     local occupied = activeposes[key] or {}
     local best = nil
     local bestDist = -1
@@ -3239,7 +3386,7 @@ local function pickpos(key)
     end
     return best
 end
-local function getActiveFortniteBillboards()
+function getActiveFortniteBillboards()
     local count = 0
     for _, child in ipairs(workspace.CurrentCamera:GetChildren()) do
         if child:IsA("BillboardGui") and child.Name == "FortniteDamageNumber" then
@@ -3248,7 +3395,7 @@ local function getActiveFortniteBillboards()
     end
     return count
 end
-local function getActiveParticles()
+function getActiveParticles()
     local count = 0
     local function countInInstance(inst)
         for _, child in ipairs(inst:GetChildren()) do
@@ -3261,7 +3408,7 @@ local function getActiveParticles()
     countInInstance(workspace.CurrentCamera)
     return count
 end
-local function fortniteffect(adornee, color, damageText)
+function fortniteffect(adornee, color, damageText)
     color = color or hitEffectColor
     local currentBbs = getActiveFortniteBillboards()
     if currentBbs >= MAX_ACTIVE_HIT_EFFECTS then
@@ -3323,7 +3470,7 @@ local function fortniteffect(adornee, color, damageText)
         end)
     end)
 end
-local function shockwaveEffect(adornee, color)
+function shockwaveEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     spawnHitFlash(targetPart, color, 8, 18, 0.4)
@@ -3346,7 +3493,7 @@ local function shockwaveEffect(adornee, color)
         Cleanup = 1.5,
     })
 end
-local function lightningEffect(adornee, color)
+function lightningEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     local boltColor = Color3.new(0.85, 0.92, 1)
@@ -3382,7 +3529,7 @@ local function lightningEffect(adornee, color)
         Cleanup = 1.5,
     })
 end
-local function bloodEffect(adornee, color)
+function bloodEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     local bloodColor = Color3.new(math.clamp(color.R * 0.9 + 0.35, 0, 1), math.clamp(color.G * 0.15, 0, 0.35), math.clamp(color.B * 0.15, 0, 0.35))
@@ -3418,7 +3565,7 @@ local function bloodEffect(adornee, color)
         Cleanup = 2,
     })
 end
-local function fireEffect(adornee, color)
+function fireEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     local fireCore = Color3.new(math.clamp(color.R + 0.25, 0, 1), math.clamp(color.G * 0.6 + 0.2, 0, 1), math.clamp(color.B * 0.2, 0, 0.4))
@@ -3456,7 +3603,7 @@ local function fireEffect(adornee, color)
         Cleanup = 2.5,
     })
 end
-local function iceEffect(adornee, color)
+function iceEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     local iceColor = Color3.new(
@@ -3497,7 +3644,7 @@ local function iceEffect(adornee, color)
         Cleanup = 2.5,
     })
 end
-local function heartsEffect(adornee, color)
+function heartsEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     local heartColor = Color3.new(math.clamp(color.R + 0.15, 0, 1), math.clamp(color.G * 0.35 + 0.2, 0, 1), math.clamp(color.B * 0.4 + 0.35, 0, 1))
@@ -3518,7 +3665,7 @@ local function heartsEffect(adornee, color)
         LightEmission = 0.6,
     })
 end
-local function starsEffect(adornee, color)
+function starsEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     spawnHitFlash(targetPart, color, 7, 14, 0.3)
@@ -3538,7 +3685,7 @@ local function starsEffect(adornee, color)
         }),
     })
 end
-local function confettiEffect(adornee, color)
+function confettiEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     local c2 = blendHitColor(color, 0.3)
@@ -3565,7 +3712,7 @@ local function confettiEffect(adornee, color)
         }),
     })
 end
-local function rippleEffect(adornee, color)
+function rippleEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     spawnHitRing(targetPart, color, {Name = "RippleHit1", StartSize = 0.3, EndSize = 4.5, Duration = 0.45, StartTransparency = 0.3})
@@ -3590,7 +3737,7 @@ local function rippleEffect(adornee, color)
         Cleanup = 2,
     })
 end
-local function sparksEffect(adornee, color)
+function sparksEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     spawnHitFlash(targetPart, color, 9, 12, 0.25)
@@ -3619,7 +3766,7 @@ local function sparksEffect(adornee, color)
         Cleanup = 1.5,
     })
 end
-local function neonPulseEffect(adornee, color)
+function neonPulseEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     spawnHitFlash(targetPart, color, 16, 20, 0.5)
@@ -3645,7 +3792,7 @@ local function neonPulseEffect(adornee, color)
         }),
     })
 end
-local function voidRiftEffect(adornee, color)
+function voidRiftEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     local voidCore = darkenHitColor(color, 0.55)
@@ -3682,7 +3829,7 @@ local function voidRiftEffect(adornee, color)
         Cleanup = 2,
     })
 end
-local function plasmaEffect(adornee, color)
+function plasmaEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     local plasmaB = Color3.new(math.clamp(1 - color.R, 0, 1), math.clamp(color.G, 0, 1), math.clamp(color.B + 0.3, 0, 1))
@@ -3708,7 +3855,7 @@ local function plasmaEffect(adornee, color)
     })
     spawnHitRing(targetPart, plasmaB, {Name = "PlasmaRing", StartSize = 0.4, EndSize = 5.5, Duration = 0.4, StartTransparency = 0.25})
 end
-local function glitchEffect(adornee, color)
+function glitchEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     for i = 1, 6 do
@@ -3736,7 +3883,7 @@ local function glitchEffect(adornee, color)
     end
     spawnHitFlash(targetPart, blendHitColor(color, 0.6), 8, 10, 0.15)
 end
-local function cosmicDustEffect(adornee, color)
+function cosmicDustEffect(adornee, color)
     local targetPart = getHitEffectPart(adornee)
     if not targetPart then return end
     spawnHitFlash(targetPart, blendHitColor(color, 0.25), 5, 16, 0.6)
@@ -3768,7 +3915,7 @@ local function cosmicDustEffect(adornee, color)
     })
     spawnHitRing(targetPart, blendHitColor(color, 0.1), {Name = "CosmicRing", StartSize = 0.2, EndSize = 3.5, Duration = 0.8, StartTransparency = 0.65, Material = Enum.Material.Glass})
 end
-local hitEffectHandlers = {
+hitEffectHandlers = {
     Particles = particledesign,
     Fortnite = fortniteffect,
     Shockwave = shockwaveEffect,
@@ -3810,18 +3957,18 @@ end)
 end)()
 end
 do
-local hitSoundsTab = HitGroup:AddTab('擊中音效')
-local hitSoundEnabled = false
-local hitSoundStyle = "Rust HS"
-local hitSoundVolume = 0.5
-local hitSoundPitch = 1.0
-local folderName = "Hitsounds"
-local soundFolder = folderName .. "/sounds"
-local allSounds = {
+hitSoundsTab = HitGroup:AddTab('擊中音效')
+hitSoundEnabled = false
+hitSoundStyle = "Rust HS"
+hitSoundVolume = 0.5
+hitSoundPitch = 1.0
+folderName = "Hitsounds"
+soundFolder = folderName .. "/sounds"
+allSounds = {
     "Among Us", "Bonk", "Bruh", "Fart", "Minecraft", 
     "Neverlose", "Osu", "Stars", "Rust HS", "Vine"
 }
-local soundFiles = {
+soundFiles = {
     ["Among Us"] = "amongus.mp3",
     ["Bonk"] = "bonk.mp3",
     ["Bruh"] = "bruh.mp3",
@@ -3833,7 +3980,7 @@ local soundFiles = {
     ["Rust HS"] = "rust hs.mp3",
     ["Vine"] = "vine.mp3"
 }
-local function downloadHS()
+function downloadHS()
     if not isfolder(folderName) then
         makefolder(folderName)
     end
@@ -3861,7 +4008,7 @@ local function downloadHS()
     end
 end
 downloadHS()
-local function playHS()
+function playHS()
     if not hitSoundEnabled then return end
     local filename = soundFiles[hitSoundStyle] or soundFiles["Rust HS"]
     local fullPath = soundFolder .. "/" .. filename
@@ -3887,7 +4034,7 @@ hitSoundsTab:AddToggle("HitSounds", {
         hitSoundEnabled = val
     end
 })
-local soundDropdown
+soundDropdown = nil
 hitSoundsTab:AddInput("SoundSearch", {
     Text = "搜尋音效",
     Placeholder = "",
@@ -3933,7 +4080,7 @@ hitSoundsTab:AddSlider("SoundVolume", {
     end
 })
 hitSoundsTab:AddSlider("SoundPitch", {
-    Text = "音調",
+    Text = "音高",
     Default = 100,
     Min = 50,
     Max = 200,
@@ -3944,7 +4091,7 @@ hitSoundsTab:AddSlider("SoundPitch", {
     end
 })
 hitSoundsTab:AddToggle("DisableGunSounds", {
-    Text = "關閉槍聲",
+    Text = "關閉槍聲音效",
     Default = _G.Features.DisableGunSounds,
     Callback = function(val)
         _G.Features.DisableGunSounds = val
@@ -3969,59 +4116,60 @@ workspace.DescendantAdded:Connect(function(obj)
 end)
 end
 do
-local ViewModelTabbox = Tabs.World:AddRightTabbox()
-local vmTab = ViewModelTabbox:AddTab("第一人稱")
-local viewportTab = ViewModelTabbox:AddTab("視角")
-local gunChamsEnabled = false
-local armChamsEnabled = false
-local disableArmsEnabled = false
-local gunOutlineEnabled = false
-local armOutlineEnabled = false
-local gunOutlineColor1 = Color3.fromRGB(255, 255, 255)
-local gunOutlineColor2 = Color3.fromRGB(255, 255, 255)
-local gunOutlineColor3 = Color3.fromRGB(255, 255, 255)
-local armOutlineColor1 = Color3.fromRGB(255, 255, 255)
-local armOutlineColor2 = Color3.fromRGB(255, 255, 255)
-local armOutlineColor3 = Color3.fromRGB(255, 255, 255)
-local gunMaterial = Enum.Material.Neon
-local armMaterial = Enum.Material.ForceField
-local gunColor1 = Color3.fromRGB(255, 255, 255)
-local gunColor2 = Color3.fromRGB(255, 255, 255)
-local gunColor3 = Color3.fromRGB(255, 255, 255)
-local gunChamSpeed = 1
-local gunChamPhase = 0
-local armColor1 = Color3.fromRGB(255, 255, 255)
-local armColor2 = Color3.fromRGB(255, 255, 255)
-local armColor3 = Color3.fromRGB(255, 255, 255)
-local armChamSpeed = 1
-local armChamPhase = 0
-local armChamTransparency = 0
-local gunChamTransparency = 0
-local gunHighlightEnabled = false
-local armHighlightEnabled = false
-local gunHighlightTop = Color3.fromRGB(255, 255, 255)
-local gunHighlightBottom = Color3.fromRGB(200, 200, 255)
-local armHighlightTop = Color3.fromRGB(255, 255, 255)
-local armHighlightBottom = Color3.fromRGB(200, 200, 255)
-local gunHighlightMaterial = Enum.Material.Neon
-local armHighlightMaterial = Enum.Material.Neon
-local gunHighlightFillTrans = 0
-local gunHighlightOutlineTrans = 0
-local armHighlightFillTrans = 0
-local armHighlightOutlineTrans = 0
-local gunHighlightPhase = 0
-local armHighlightPhase = 0
-local HIGHLIGHT_BLEND_SPEED = 0.12
-local vmPartHighlights = {}
-local origprops = {}
-local chamOutlineHighlights = {}
-local chamOutlineColorKeys = {}
-local chamOutlineGlowClones = {}
-local chamOutlineBloomClones = {}
-local chamOutlineStore = Instance.new("Folder")
+noirTabYield("世界 · 第一人稱")
+ViewModelTabbox = Tabs.World:AddRightTabbox()
+vmTab = ViewModelTabbox:AddTab("第一人稱模型")
+viewportTab = ViewModelTabbox:AddTab("視角模型")
+gunChamsEnabled = false
+armChamsEnabled = false
+disableArmsEnabled = false
+gunOutlineEnabled = false
+armOutlineEnabled = false
+gunOutlineColor1 = Color3.fromRGB(255, 255, 255)
+gunOutlineColor2 = Color3.fromRGB(255, 255, 255)
+gunOutlineColor3 = Color3.fromRGB(255, 255, 255)
+armOutlineColor1 = Color3.fromRGB(255, 255, 255)
+armOutlineColor2 = Color3.fromRGB(255, 255, 255)
+armOutlineColor3 = Color3.fromRGB(255, 255, 255)
+gunMaterial = Enum.Material.Neon
+armMaterial = Enum.Material.ForceField
+gunColor1 = Color3.fromRGB(255, 255, 255)
+gunColor2 = Color3.fromRGB(255, 255, 255)
+gunColor3 = Color3.fromRGB(255, 255, 255)
+gunChamSpeed = 1
+gunChamPhase = 0
+armColor1 = Color3.fromRGB(255, 255, 255)
+armColor2 = Color3.fromRGB(255, 255, 255)
+armColor3 = Color3.fromRGB(255, 255, 255)
+armChamSpeed = 1
+armChamPhase = 0
+armChamTransparency = 0
+gunChamTransparency = 0
+gunHighlightEnabled = false
+armHighlightEnabled = false
+gunHighlightTop = Color3.fromRGB(255, 255, 255)
+gunHighlightBottom = Color3.fromRGB(200, 200, 255)
+armHighlightTop = Color3.fromRGB(255, 255, 255)
+armHighlightBottom = Color3.fromRGB(200, 200, 255)
+gunHighlightMaterial = Enum.Material.Neon
+armHighlightMaterial = Enum.Material.Neon
+gunHighlightFillTrans = 0
+gunHighlightOutlineTrans = 0
+armHighlightFillTrans = 0
+armHighlightOutlineTrans = 0
+gunHighlightPhase = 0
+armHighlightPhase = 0
+HIGHLIGHT_BLEND_SPEED = 0.12
+vmPartHighlights = {}
+origprops = {}
+chamOutlineHighlights = {}
+chamOutlineColorKeys = {}
+chamOutlineGlowClones = {}
+chamOutlineBloomClones = {}
+chamOutlineStore = Instance.new("Folder")
 chamOutlineStore.Name = "\0ChamOutlines"
 chamOutlineStore.Parent = game.CoreGui
-local OUTLINE_EXCLUDED_PARTS = {
+OUTLINE_EXCLUDED_PARTS = {
     ChamOutlineShell = true,
     ChamOutlineGlow = true,
     ChamOutlineBloom = true,
@@ -4030,11 +4178,11 @@ local OUTLINE_EXCLUDED_PARTS = {
     WeaponWireframeBloom = true,
     GunChamNeonGlow = true,
 }
-local viewportEnabled = false
-local offsetX = 0
-local offsetY = 0
-local offsetZ = 0
-local function saveorigprops(descendant)
+viewportEnabled = false
+offsetX = 0
+offsetY = 0
+offsetZ = 0
+function saveorigprops(descendant)
     if not origprops[descendant] then
         origprops[descendant] = {
             Material = descendant.Material,
@@ -4056,7 +4204,7 @@ local function saveorigprops(descendant)
         end
     end
 end
-local function restoreorigprops(descendant)
+function restoreorigprops(descendant)
     local data = origprops[descendant]
     if not data then return end
     pcall(function()
@@ -4080,7 +4228,7 @@ local function restoreorigprops(descendant)
         end
     end)
 end
-local function forceApplyChamPart(part, fillColor, material, transparency, aggressive)
+function forceApplyChamPart(part, fillColor, material, transparency, aggressive)
     saveorigprops(part)
     pcall(function()
         part.Material = material
@@ -4120,7 +4268,7 @@ local function forceApplyChamPart(part, fillColor, material, transparency, aggre
         end
     end)
 end
-local function forceApplyArmChamPart(part, fillColor, material, transparency)
+function forceApplyArmChamPart(part, fillColor, material, transparency)
     forceApplyChamPart(part, fillColor, material, transparency, true)
     pcall(function()
         part.Material = material
@@ -4145,10 +4293,10 @@ local function forceApplyArmChamPart(part, fillColor, material, transparency)
         end
     end)
 end
-local function lerpColor(c1, c2, alpha)
+function lerpColor(c1, c2, alpha)
     return Color3.new(c1.R + (c2.R - c1.R) * alpha, c1.G + (c2.G - c1.G) * alpha, c1.B + (c2.B - c1.B) * alpha)
 end
-local function gradcolor(c1, c2, c3, pos, t)
+function gradcolor(c1, c2, c3, pos, t)
     local cp = (pos + t) % 1
     if cp < 0.33 then
         return lerpColor(c1, c2, cp / 0.33)
@@ -4158,7 +4306,7 @@ local function gradcolor(c1, c2, c3, pos, t)
         return lerpColor(c3, c1, (cp - 0.66) / 0.34)
     end
 end
-local function getModelYBounds(model)
+function getModelYBounds(model)
     local minY, maxY = math.huge, -math.huge
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("BasePart") then
@@ -4171,7 +4319,7 @@ local function getModelYBounds(model)
     end
     return minY, maxY
 end
-local function getFilteredModelYBounds(model, partFilter)
+function getFilteredModelYBounds(model, partFilter)
     local minY, maxY = math.huge, -math.huge
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("BasePart") and partFilter(d) then
@@ -4184,20 +4332,20 @@ local function getFilteredModelYBounds(model, partFilter)
     end
     return minY, maxY
 end
-local function verticalChamColor(part, model, topColor, bottomColor, yBounds)
+function verticalChamColor(part, model, topColor, bottomColor, yBounds)
     local minY, maxY = yBounds[1], yBounds[2]
     local range = math.max(maxY - minY, 0.001)
     local t = math.clamp((part.Position.Y - minY) / range, 0, 1)
     return lerpColor(bottomColor, topColor, t)
 end
-local function animatedHighlightColor(topColor, bottomColor, phase)
+function animatedHighlightColor(topColor, bottomColor, phase)
     local t = phase * 2
     if t > 1 then
         t = 2 - t
     end
     return lerpColor(bottomColor, topColor, t)
 end
-local function shouldOutlinePart(part)
+function shouldOutlinePart(part)
     if OUTLINE_EXCLUDED_PARTS[part.Name] then
         return false
     end
@@ -4210,10 +4358,10 @@ local function shouldOutlinePart(part)
     end
     return true
 end
-local function chamOutlineColorKey(color)
+function chamOutlineColorKey(color)
     return string.format("%d_%d_%d", math.floor(color.R * 255), math.floor(color.G * 255), math.floor(color.B * 255))
 end
-local function clearLegacyOutlineShell(part)
+function clearLegacyOutlineShell(part)
     local legacy = part:FindFirstChild("ChamOutlineShell")
     if legacy then
         pcall(function() legacy:Destroy() end)
@@ -4223,7 +4371,7 @@ local function clearLegacyOutlineShell(part)
         pcall(function() legacyHighlight:Destroy() end)
     end
 end
-local function clearChamOutlineGlow(part)
+function clearChamOutlineGlow(part)
     for _, cloneTable in ipairs({ chamOutlineGlowClones, chamOutlineBloomClones }) do
         local glow = cloneTable[part]
         if glow then
@@ -4232,7 +4380,7 @@ local function clearChamOutlineGlow(part)
         end
     end
 end
-local function clearAllChamOutlineGlows()
+function clearAllChamOutlineGlows()
     local tracked = {}
     for part in pairs(chamOutlineGlowClones) do
         tracked[part] = true
@@ -4244,7 +4392,7 @@ local function clearAllChamOutlineGlows()
         clearChamOutlineGlow(part)
     end
 end
-local function clearChamOutline(part)
+function clearChamOutline(part)
     clearLegacyOutlineShell(part)
     clearChamOutlineGlow(part)
     local highlight = chamOutlineHighlights[part]
@@ -4254,7 +4402,7 @@ local function clearChamOutline(part)
     end
     chamOutlineColorKeys[part] = nil
 end
-local function clearAllChamOutlines()
+function clearAllChamOutlines()
     clearAllChamOutlineGlows()
     local tracked = {}
     for part in pairs(chamOutlineHighlights) do
@@ -4264,7 +4412,7 @@ local function clearAllChamOutlines()
         clearChamOutline(part)
     end
 end
-local function buildChamOutlineGlow(anchorPart, sourcePart, cloneTable, name, scale, transparency, padding)
+function buildChamOutlineGlow(anchorPart, sourcePart, cloneTable, name, scale, transparency, padding)
     local glow = cloneTable[sourcePart]
     if not glow or not glow.Parent then
         glow = anchorPart:Clone()
@@ -4298,7 +4446,7 @@ local function buildChamOutlineGlow(anchorPart, sourcePart, cloneTable, name, sc
         glow.Size = anchorPart.Size * scale + padding
     end
 end
-local function syncChamOutlineGlow(part, color, strength)
+function syncChamOutlineGlow(part, color, strength)
     if not part or not part.Parent then
         clearChamOutlineGlow(part)
         return
@@ -4317,7 +4465,7 @@ local function syncChamOutlineGlow(part, color, strength)
     if inner then inner.Color = color end
     if bloom then bloom.Color = color end
 end
-local function syncChamOutline(part, color)
+function syncChamOutline(part, color)
     if not part or not part.Parent then
         return
     end
@@ -4341,17 +4489,17 @@ local function syncChamOutline(part, color)
     highlight.Adornee = part
     chamOutlineColorKeys[part] = key
 end
-local function purgeStaleChamOutlines(activeParts)
+function purgeStaleChamOutlines(activeParts)
     for part in pairs(chamOutlineHighlights) do
         if not activeParts[part] then
             clearChamOutline(part)
         end
     end
 end
-local function viewModelEffectsActive()
+function viewModelEffectsActive()
     return gunChamsEnabled or armChamsEnabled or gunOutlineEnabled or armOutlineEnabled or disableArmsEnabled or gunHighlightEnabled or armHighlightEnabled
 end
-local function clearVmPartHighlight(part)
+function clearVmPartHighlight(part)
     local hl = vmPartHighlights[part]
     if hl then
         pcall(function() hl:Destroy() end)
@@ -4362,13 +4510,13 @@ local function clearVmPartHighlight(part)
         pcall(function() legacy:Destroy() end)
     end
 end
-local function clearAllVmPartHighlights()
+function clearAllVmPartHighlights()
     for part in pairs(vmPartHighlights) do
         clearVmPartHighlight(part)
     end
     vmPartHighlights = {}
 end
-local function syncVmPartHighlight(part, fillColor, outlineColor, fillTrans, outlineTrans)
+function syncVmPartHighlight(part, fillColor, outlineColor, fillTrans, outlineTrans)
     if not part or not part.Parent then
         clearVmPartHighlight(part)
         return
@@ -4385,14 +4533,14 @@ local function syncVmPartHighlight(part, fillColor, outlineColor, fillTrans, out
     hl.Parent = part
     vmPartHighlights[part] = hl
 end
-local function purgeStaleVmPartHighlights(activeParts)
+function purgeStaleVmPartHighlights(activeParts)
     for part in pairs(vmPartHighlights) do
         if not activeParts[part] then
             clearVmPartHighlight(part)
         end
     end
 end
-local function isArmViewModel(model)
+function isArmViewModel(model)
     local segs = {}
     for seg in model.Name:gmatch("[^-]+") do
         table.insert(segs, seg:match("^%s*(.-)%s*$"):lower())
@@ -4413,7 +4561,7 @@ local function isArmViewModel(model)
     local n = model.Name:lower()
     return n:find("arms", 1, true) ~= nil or n:find("glove", 1, true) ~= nil
 end
-local ARM_PART_SKIP = {
+ARM_PART_SKIP = {
     hitbox = true,
     collision = true,
     trigger = true,
@@ -4424,7 +4572,7 @@ local ARM_PART_SKIP = {
     charm = true,
     armor = true,
 }
-local function isArmNamedPart(partName)
+function isArmNamedPart(partName)
     local lower = partName:lower()
     for skip in pairs(ARM_PART_SKIP) do
         if lower:find(skip, 1, true) then
@@ -4457,7 +4605,7 @@ local function isArmNamedPart(partName)
     end
     return false
 end
-local function hasArmHierarchy(part, model)
+function hasArmHierarchy(part, model)
     local current = part.Parent
     while current and current ~= model do
         local n = current.Name:lower()
@@ -4478,7 +4626,7 @@ local function hasArmHierarchy(part, model)
     end
     return false
 end
-local function isArmChamPart(part, model)
+function isArmChamPart(part, model)
     if not part or not part:IsA("BasePart") then
         return false
     end
@@ -4498,7 +4646,7 @@ local function isArmChamPart(part, model)
     end
     return isArmNamedPart(part.Name)
 end
-local function isGunChamPart(part, model)
+function isGunChamPart(part, model)
     if not part or not part:IsA("BasePart") then
         return false
     end
@@ -4513,19 +4661,19 @@ local function isGunChamPart(part, model)
     end
     return shouldOutlinePart(part)
 end
-local applyChams
-local chamLoop
-local CHAM_RENDER_BIND = "InstanceViewModelChams"
-local CHAM_TARGET_HZ = 60
-local chamAccum = 0
-local chamPartCache = nil
-local chamCacheDirty = true
-local chamVmWasMissing = false
-local chamFpHooked = false
-local function markChamCacheDirty()
+applyChams = nil
+chamLoop = nil
+CHAM_RENDER_BIND = "InstanceViewModelChams"
+CHAM_TARGET_HZ = 60
+chamAccum = 0
+chamPartCache = nil
+chamCacheDirty = true
+chamVmWasMissing = false
+chamFpHooked = false
+function markChamCacheDirty()
     chamCacheDirty = true
 end
-local function fullChamCleanup()
+function fullChamCleanup()
     clearAllChamOutlines()
     clearAllChamOutlineGlows()
     clearAllVmPartHighlights()
@@ -4538,7 +4686,7 @@ local function fullChamCleanup()
     chamPartCache = nil
     chamCacheDirty = true
 end
-local function hookChamFirstPerson(fp)
+function hookChamFirstPerson(fp)
     if not fp or chamFpHooked then return end
     chamFpHooked = true
     fp.ChildAdded:Connect(function()
@@ -4548,7 +4696,7 @@ local function hookChamFirstPerson(fp)
         task.defer(markChamCacheDirty)
     end)
 end
-local function rebuildChamPartCache(fp)
+function rebuildChamPartCache(fp)
     chamPartCache = {}
     for _, model in ipairs(fp:GetChildren()) do
         if model:IsA("Model") then
@@ -4570,14 +4718,14 @@ local function rebuildChamPartCache(fp)
     end
     chamCacheDirty = false
 end
-local function stopchamloop()
+function stopchamloop()
     pcall(function() RunService:UnbindFromRenderStep(CHAM_RENDER_BIND) end)
     if chamLoop then chamLoop:Disconnect() chamLoop = nil end
     chamVmWasMissing = false
     chamFpHooked = false
     fullChamCleanup()
 end
-local function chamloop()
+function chamloop()
     if chamLoop then chamLoop:Disconnect() chamLoop = nil end
     pcall(function() RunService:UnbindFromRenderStep(CHAM_RENDER_BIND) end)
     local bound = pcall(function()
@@ -4587,7 +4735,7 @@ local function chamloop()
         chamLoop = RunService.RenderStepped:Connect(applyChams)
     end
 end
-local function updViewModelEffectLoop()
+function updViewModelEffectLoop()
     markChamCacheDirty()
     if viewModelEffectsActive() then
         chamloop()
@@ -4734,8 +4882,8 @@ applyChams = function(dt)
         end
     end
 end
-local viewportLoop
-local function viewportloop()
+viewportLoop = nil
+function viewportloop()
     if viewportLoop then viewportLoop:Disconnect() end
     viewportLoop = game:GetService("RunService").RenderStepped:Connect(function()
         if isInstanceMenuOpen and isInstanceMenuOpen() then return end
@@ -4756,7 +4904,7 @@ local function viewportloop()
         end
     end)
 end
-local function stopViewportLoop()
+function stopViewportLoop()
     if viewportLoop then
         viewportLoop:Disconnect()
         viewportLoop = nil
@@ -4771,7 +4919,7 @@ viewportTab:AddToggle("EnableViewport", {Text = "啟用", Default = false, Callb
     end
 end})
 viewportTab:AddSlider('OffsetX', {
-    Text = 'X 軸',
+    Text = 'x',
     Default = 0,
     Min = -10,
     Max = 10,
@@ -4780,7 +4928,7 @@ viewportTab:AddSlider('OffsetX', {
     Callback = function(v) offsetX = v end
 })
 viewportTab:AddSlider('OffsetY', {
-    Text = 'Y 軸',
+    Text = 'y',
     Default = 0,
     Min = -10,
     Max = 10,
@@ -4788,12 +4936,12 @@ viewportTab:AddSlider('OffsetY', {
     Compact = true,
     Callback = function(v) offsetY = v end
 })
-viewportTab:AddSlider("OffsetZ", {Text = "Z 軸", Default = 0, Min = -10, Max = 10, Rounding = 2, Compact = true, Callback = function(v) offsetZ = v end})
-local noAnimationsEnabled = false
-local noAnimBlocked = {}
-local noAnimConns = {}
-local noAnimLoop = nil
-local NO_ANIM_PATTERNS = {
+viewportTab:AddSlider("OffsetZ", {Text = "Z", Default = 0, Min = -10, Max = 10, Rounding = 2, Compact = true, Callback = function(v) offsetZ = v end})
+noAnimationsEnabled = false
+noAnimBlocked = {}
+noAnimConns = {}
+noAnimLoop = nil
+NO_ANIM_PATTERNS = {
     Idle = { "idle" },
     Reloading = { "reload" },
     Sprinting = { "sprint" },
@@ -4801,7 +4949,7 @@ local NO_ANIM_PATTERNS = {
     Shooting = { "shoot", "fire", "shot" },
     Aiming = { "aim", "ads", "scope" },
 }
-local function getViewModelTrackName(track)
+function getViewModelTrackName(track)
     local parts = { track.Name:lower() }
     local anim = track.Animation
     if anim then
@@ -4810,7 +4958,7 @@ local function getViewModelTrackName(track)
     end
     return table.concat(parts, " ")
 end
-local function shouldBlockViewModelTrack(track)
+function shouldBlockViewModelTrack(track)
     if not noAnimationsEnabled or type(noAnimBlocked) ~= "table" then
         return false
     end
@@ -4826,14 +4974,14 @@ local function shouldBlockViewModelTrack(track)
     end
     return false
 end
-local function stopBlockedViewModelTrack(track)
+function stopBlockedViewModelTrack(track)
     if shouldBlockViewModelTrack(track) then
         pcall(function()
             track:Stop(0)
         end)
     end
 end
-local function bindViewModelAnimator(animator)
+function bindViewModelAnimator(animator)
     if typeof(animator) ~= "Instance" or not animator:IsA("Animator") then
         return
     end
@@ -4852,7 +5000,7 @@ local function bindViewModelAnimator(animator)
         end))
     end
 end
-local function scanViewModelAnimators(root)
+function scanViewModelAnimators(root)
     if not root then return end
     for _, desc in ipairs(root:GetDescendants()) do
         if desc:IsA("Animator") then
@@ -4865,7 +5013,7 @@ local function scanViewModelAnimators(root)
         end
     end
 end
-local function hookViewModelAnimations()
+function hookViewModelAnimations()
     local vm = Workspace:FindFirstChild("ViewModels")
     if not vm then return end
     local fp = vm:FindFirstChild("FirstPerson")
@@ -4881,7 +5029,7 @@ local function hookViewModelAnimations()
         end
     end
 end
-local function stopNoAnimLoop()
+function stopNoAnimLoop()
     if noAnimLoop then
         noAnimLoop:Disconnect()
         noAnimLoop = nil
@@ -4900,7 +5048,7 @@ local function stopNoAnimLoop()
         end
     end
 end
-local function startNoAnimLoop()
+function startNoAnimLoop()
     stopNoAnimLoop()
     hookViewModelAnimations()
     noAnimLoop = RunService.RenderStepped:Connect(function()
@@ -4919,22 +5067,22 @@ local function startNoAnimLoop()
         end
     end)
 end
-local function updNoAnimations()
+function updNoAnimations()
     if noAnimationsEnabled then
         startNoAnimLoop()
     else
         stopNoAnimLoop()
     end
 end
-local noAnimToggle = viewportTab:AddToggle("NoAnimations", {
-    Text = "關閉動畫",
+noAnimToggle = viewportTab:AddToggle("NoAnimations", {
+    Text = "無動畫",
     Default = false,
     Callback = function(v)
         noAnimationsEnabled = v
         updNoAnimations()
     end,
 })
-local noAnimDepBox = viewportTab:AddDependencyBox()
+noAnimDepBox = viewportTab:AddDependencyBox()
 noAnimDepBox:AddDropdown("NoAnimationsList", {
     Text = "停用動畫",
     Values = { "Idle", "Reloading", "Sprinting", "Crouching", "Shooting", "Aiming" },
@@ -4947,9 +5095,9 @@ noAnimDepBox:AddDropdown("NoAnimationsList", {
 noAnimDepBox:SetupDependencies({
     { noAnimToggle, true },
 })
-local mats = { "ForceField", "Neon", "SmoothPlastic", "Glass", "Ice", "Plastic", "Wood", "Marble", "Granite", "Brick", "Cobblestone", "Concrete", "Slate", "Foil" }
-local gunChamsToggle = vmTab:AddToggle("GunChams", {
-    Text = "槍械上色",
+mats = { "ForceField", "Neon", "SmoothPlastic", "Glass", "Ice", "Plastic", "Wood", "Marble", "Granite", "Brick", "Cobblestone", "Concrete", "Slate", "Foil" }
+gunChamsToggle = vmTab:AddToggle("GunChams", {
+    Text = "槍枝上色",
     Default = false,
     Callback = function(v)
         gunChamsEnabled = v
@@ -4957,20 +5105,20 @@ local gunChamsToggle = vmTab:AddToggle("GunChams", {
     end,
 }):AddColorPicker("GunColor1", {
     Default = Color3.fromRGB(255, 255, 255),
-    Title = "槍械顏色 1",
+    Title = "槍顏色 1",
     Callback = function(v) gunColor1 = v end,
 }):AddColorPicker("GunColor2", {
     Default = Color3.fromRGB(255, 255, 255),
-    Title = "槍械顏色 2",
+    Title = "槍顏色 2",
     Callback = function(v) gunColor2 = v end,
 }):AddColorPicker("GunColor3", {
     Default = Color3.fromRGB(255, 255, 255),
-    Title = "槍械顏色 3",
+    Title = "槍顏色 3",
     Callback = function(v) gunColor3 = v end,
 })
-local gunChamsDep = vmTab:AddDependencyBox()
+gunChamsDep = vmTab:AddDependencyBox()
 gunChamsDep:AddDropdown("GunMaterial", {
-    Text = "槍械材質",
+    Text = "槍材質",
     Default = "Neon",
     Values = mats,
     Callback = function(v) gunMaterial = Enum.Material[v] end,
@@ -4985,7 +5133,7 @@ gunChamsDep:AddSlider("GunChamSpeed", {
     Callback = function(v) gunChamSpeed = v end,
 })
 gunChamsDep:AddSlider("GunChamTransparency", {
-    Text = "槍械透明度",
+    Text = "槍透明度",
     Default = gunChamTransparency,
     Min = 0,
     Max = 1,
@@ -4996,7 +5144,7 @@ gunChamsDep:AddSlider("GunChamTransparency", {
 gunChamsDep:SetupDependencies({
     { gunChamsToggle, true },
 })
-local armChamsToggle = vmTab:AddToggle("ArmChams", {
+armChamsToggle = vmTab:AddToggle("ArmChams", {
     Text = "手臂上色",
     Default = false,
     Callback = function(v)
@@ -5016,7 +5164,7 @@ local armChamsToggle = vmTab:AddToggle("ArmChams", {
     Title = "手臂顏色 3",
     Callback = function(v) armColor3 = v end,
 })
-local armChamsDep = vmTab:AddDependencyBox()
+armChamsDep = vmTab:AddDependencyBox()
 armChamsDep:AddDropdown("ArmMaterial", {
     Text = "手臂材質",
     Default = "ForceField",
@@ -5045,47 +5193,47 @@ armChamsDep:SetupDependencies({
     { armChamsToggle, true },
 })
 vmTab:AddToggle("GunOutline", {
-    Text = "槍械外框",
+    Text = "槍枝描邊",
     Default = false,
     Callback = function(v)
         gunOutlineEnabled = v
         updViewModelEffectLoop()
     end,
 }):AddColorPicker("GunOutlineColor1", {
-    Title = '槍械外框 1',
+    Title = '槍描邊 1',
     Default = Color3.fromRGB(255, 255, 255),
     Callback = function(v) gunOutlineColor1 = v end,
 }):AddColorPicker("GunOutlineColor2", {
-    Title = "槍械外框 2",
+    Title = "槍描邊 2",
     Default = Color3.fromRGB(255, 255, 255),
     Callback = function(v) gunOutlineColor2 = v end,
 }):AddColorPicker("GunOutlineColor3", {
-    Title = "槍械外框 3",
+    Title = "槍描邊 3",
     Default = Color3.fromRGB(255, 255, 255),
     Callback = function(v) gunOutlineColor3 = v end,
 })
 vmTab:AddToggle("ArmOutline", {
-    Text = "手臂外框",
+    Text = "手臂描邊",
     Default = false,
     Callback = function(v)
         armOutlineEnabled = v
         updViewModelEffectLoop()
     end,
 }):AddColorPicker("ArmOutlineColor1", {
-    Title = "手臂外框 1",
+    Title = "手臂描邊 1",
     Default = Color3.fromRGB(255, 255, 255),
     Callback = function(v) armOutlineColor1 = v end,
 }):AddColorPicker("ArmOutlineColor2", {
-    Title = "手臂外框 2",
+    Title = "手臂描邊 2",
     Default = Color3.fromRGB(255, 255, 255),
     Callback = function(v) armOutlineColor2 = v end,
 }):AddColorPicker("ArmOutlineColor3", {
-    Title = "手臂外框 3",
+    Title = "手臂描邊 3",
     Default = Color3.fromRGB(255, 255, 255),
     Callback = function(v) armOutlineColor3 = v end,
 })
-local gunHighlightToggle = vmTab:AddToggle("GunHighlight", {
-    Text = "槍械高亮",
+gunHighlightToggle = vmTab:AddToggle("GunHighlight", {
+    Text = "槍枝高亮",
     Default = false,
     Callback = function(v)
         gunHighlightEnabled = v
@@ -5093,16 +5241,16 @@ local gunHighlightToggle = vmTab:AddToggle("GunHighlight", {
     end,
 }):AddColorPicker("GunHighlightTop", {
     Default = Color3.fromRGB(255, 255, 255),
-    Title = "槍械上方",
+    Title = "槍上方",
     Callback = function(v) gunHighlightTop = v end,
 }):AddColorPicker("GunHighlightBottom", {
     Default = Color3.fromRGB(200, 200, 255),
-    Title = "槍械下方",
+    Title = "槍下方",
     Callback = function(v) gunHighlightBottom = v end,
 })
-local gunHighlightDep = vmTab:AddDependencyBox()
+gunHighlightDep = vmTab:AddDependencyBox()
 gunHighlightDep:AddDropdown("GunHighlightMaterial", {
-    Text = "槍械高亮材質",
+    Text = "槍高亮材質",
     Default = "Neon",
     Values = mats,
     Callback = function(v) gunHighlightMaterial = Enum.Material[v] end,
@@ -5117,7 +5265,7 @@ gunHighlightDep:AddSlider("GunHighlightFillTransparency", {
     Callback = function(v) gunHighlightFillTrans = v end,
 })
 gunHighlightDep:AddSlider("GunHighlightOutlineTransparency", {
-    Text = "外框透明度",
+    Text = "描邊透明度",
     Default = gunHighlightOutlineTrans,
     Min = 0,
     Max = 1,
@@ -5128,7 +5276,7 @@ gunHighlightDep:AddSlider("GunHighlightOutlineTransparency", {
 gunHighlightDep:SetupDependencies({
     { gunHighlightToggle, true },
 })
-local armHighlightToggle = vmTab:AddToggle("ArmHighlight", {
+armHighlightToggle = vmTab:AddToggle("ArmHighlight", {
     Text = "手臂高亮",
     Default = false,
     Callback = function(v)
@@ -5144,7 +5292,7 @@ local armHighlightToggle = vmTab:AddToggle("ArmHighlight", {
     Title = "手臂下方",
     Callback = function(v) armHighlightBottom = v end,
 })
-local armHighlightDep = vmTab:AddDependencyBox()
+armHighlightDep = vmTab:AddDependencyBox()
 armHighlightDep:AddDropdown("ArmHighlightMaterial", {
     Text = "手臂高亮材質",
     Default = "Neon",
@@ -5161,7 +5309,7 @@ armHighlightDep:AddSlider("ArmHighlightFillTransparency", {
     Callback = function(v) armHighlightFillTrans = v end,
 })
 armHighlightDep:AddSlider("ArmHighlightOutlineTransparency", {
-    Text = "手臂高亮外框透明度",
+    Text = "手臂高亮描邊透明度",
     Default = armHighlightOutlineTrans,
     Min = 0,
     Max = 1,
@@ -5182,21 +5330,22 @@ vmTab:AddToggle("DisableArms", {
 })
 end
 do
-local TracersGroup = Tabs.World:AddLeftGroupbox("彈道軌跡")
-local tracerEnabled  = true
-local tracerColor    = Color3.fromRGB(255, 255, 255)
-local tracerDuration = 3
-local tracerSize     = 1
-local tracerFadeTime = 0.5
-local tracerLerpSpeed = 0
-local tracerStyle    = "Line"
-local tracers        = {}
-local tracerconn     = nil
-local tracerEffectHooked = false
-local lastTracerCreations = {}
-local DEDUPE_INTERVAL     = 0.1
-local DEDUPE_EXPIRY       = 1.0
-local textureAssets = {
+noirTabYield("世界 · 軌跡")
+TracersGroup = Tabs.World:AddLeftGroupbox("子彈軌跡")
+tracerEnabled = true
+tracerColor = Color3.fromRGB(255, 255, 255)
+tracerDuration = 3
+tracerSize = 1
+tracerFadeTime = 0.5
+tracerLerpSpeed = 0
+tracerStyle = "Line"
+tracers = {}
+tracerconn = nil
+tracerEffectHooked = false
+lastTracerCreations = {}
+DEDUPE_INTERVAL = 0.1
+DEDUPE_EXPIRY = 1.0
+textureAssets = {
     Line      = "",
     Beam      = "rbxassetid://12781852245",
     Lightning = "rbxassetid://446111271",
@@ -5208,7 +5357,7 @@ local textureAssets = {
     Plasma    = "rbxassetid://8993645509",
     Laser     = "rbxassetid://14549123968",
 }
-local function muzzlepos()
+function muzzlepos()
     local viewModels = workspace:FindFirstChild("ViewModels")
     if not viewModels then return nil end
     local firstPerson = viewModels:FindFirstChild("FirstPerson")
@@ -5236,7 +5385,7 @@ local function muzzlepos()
     end
     return nil
 end
-local function getTracerDrawEnd(tr, age)
+function getTracerDrawEnd(tr, age)
     if tracerLerpSpeed <= 0 then
         return tr.EndPos
     end
@@ -5244,7 +5393,7 @@ local function getTracerDrawEnd(tr, age)
     local progress = math.clamp(age / drawTime, 0, 1)
     return tr.StartPos:Lerp(tr.EndPos, progress)
 end
-local function makeLineTracer(pos3, endPos)
+function makeLineTracer(pos3, endPos)
     local outline = Drawing.new("Line")
     outline.Thickness   = 4 * tracerSize
     outline.Color       = Color3.new(0, 0, 0)
@@ -5266,7 +5415,7 @@ local function makeLineTracer(pos3, endPos)
         CreatedTime = tick(),
     })
 end
-local function makeBeamTracer(pos3, endPos)
+function makeBeamTracer(pos3, endPos)
     local a0 = Instance.new("Attachment")
     a0.Parent = workspace.Terrain
     local a1 = Instance.new("Attachment")
@@ -5307,7 +5456,7 @@ local function makeBeamTracer(pos3, endPos)
         CreatedTime = tick(),
     })
 end
-local function maketracer(pos3, endPos)
+function maketracer(pos3, endPos)
     if DISABLE_TRACERS or not pos3 or not endPos then return end
     local kx = math.floor(pos3.X * 5 + 0.5)
     local ky = math.floor(pos3.Y * 5 + 0.5)
@@ -5326,7 +5475,7 @@ local function maketracer(pos3, endPos)
         makeBeamTracer(pos3, endPos)
     end
 end
-local function destroyTracer(t)
+function destroyTracer(t)
     if t.IsLine then
         if t.Outline then t.Outline:Remove() end
         if t.Line    then t.Line:Remove()    end
@@ -5336,10 +5485,10 @@ local function destroyTracer(t)
         if t.Attachment1 then t.Attachment1:Destroy() end
     end
 end
-local frameCount       = 0
-local DEDUPE_PRUNE_INT = 120
-local camera           = workspace.CurrentCamera
-local function updtracers()
+frameCount = 0
+DEDUPE_PRUNE_INT = 120
+camera = workspace.CurrentCamera
+function updtracers()
     if #tracers == 0 then return end
     frameCount = frameCount + 1
     local now   = tick()
@@ -5422,7 +5571,7 @@ local function updtracers()
         i = i - 1
     end
 end
-local function hookTracerEffect()
+function hookTracerEffect()
     if tracerEffectHooked then return end
     pcall(function()
         local TracerEffect = require(LocalPlayer.PlayerScripts.Modules.TracerEffect)
@@ -5443,7 +5592,7 @@ local function hookTracerEffect()
         tracerEffectHooked = true
     end)
 end
-local function startTracers()
+function startTracers()
     if DISABLE_TRACERS then
         tracerEnabled = false
         return
@@ -5453,7 +5602,7 @@ local function startTracers()
         tracerconn = RunService.RenderStepped:Connect(updtracers)
     end
 end
-local function stoptracers()
+function stoptracers()
     if tracerconn then
         tracerconn:Disconnect()
         tracerconn = nil
@@ -5464,7 +5613,7 @@ local function stoptracers()
     tracers = {}
 end
 TracersGroup:AddToggle("TracerEnabled", {
-    Text    = "啟用",
+    Text = "啟用",
     Default = true,
     Callback = function(val)
         tracerEnabled = val
@@ -5476,7 +5625,7 @@ TracersGroup:AddToggle("TracerEnabled", {
     end
 }):AddColorPicker("TracerColor", {
     Default  = Color3.fromRGB(255, 255, 255),
-    Title    = "軌跡顏色",
+    Title    = "tracer color",
     Callback = function(val)
         tracerColor = val
         for _, tr in ipairs(tracers) do
@@ -5489,7 +5638,7 @@ TracersGroup:AddToggle("TracerEnabled", {
     end
 })
 TracersGroup:AddDropdown("TracerStyle", {
-    Text     = "樣式",
+    Text = "樣式",
     Default  = "Line",
     Values   = {"Line","Beam","Lightning","Heartrate","Chain","Glitch","Swirl","Neon","Plasma","Laser"},
     Callback = function(val)
@@ -5497,7 +5646,7 @@ TracersGroup:AddDropdown("TracerStyle", {
     end
 })
 TracersGroup:AddSlider("TracerDuration", {
-    Text     = "持續時間",
+    Text = "持續時間",
     Default  = 3,
     Min      = 0.1,
     Max      = 10,
@@ -5509,7 +5658,7 @@ TracersGroup:AddSlider("TracerDuration", {
     end
 })
 TracersGroup:AddSlider("TracerSize", {
-    Text     = "大小",
+    Text = "大小",
     Default  = 1,
     Min      = 0.5,
     Max      = 5,
@@ -5530,7 +5679,7 @@ TracersGroup:AddSlider("TracerSize", {
     end
 })
 TracersGroup:AddSlider("TracerFade", {
-    Text     = "淡出時間",
+    Text = "淡出時間",
     Default  = 0.5,
     Min      = 0,
     Max      = 2,
@@ -5542,7 +5691,7 @@ TracersGroup:AddSlider("TracerFade", {
     end
 })
 TracersGroup:AddSlider("TracerLerpSpeed", {
-    Text     = "插值速度",
+    Text = "插值速度",
     Default  = 0,
     Min      = 0,
     Max      = 5,
@@ -5563,7 +5712,7 @@ task.defer(function()
     end
 end)
 end
-local function getEspPlayerWeapon(player)
+function getEspPlayerWeapon(player)
     if not player then return "None" end
     local viewModels = workspace:FindFirstChild("ViewModels")
     if not viewModels then return "None" end
@@ -5591,25 +5740,25 @@ local function getEspPlayerWeapon(player)
     end
     return "None"
 end
-local ragebot = {}
+ragebot = {}
 do
-local replicatedstorage = cloneref(game:GetService("ReplicatedStorage"))
-local players = cloneref(game:GetService("Players"))
-local runsvc = cloneref(game:GetService("RunService"))
-local userinput = cloneref(game:GetService("UserInputService"))
-local workspace = cloneref(game:GetService("Workspace"))
-local player = players.LocalPlayer
-local camera = workspace.CurrentCamera
-local modules = {
+replicatedstorage = cloneref(game:GetService("ReplicatedStorage"))
+players = cloneref(game:GetService("Players"))
+runsvc = cloneref(game:GetService("RunService"))
+userinput = cloneref(game:GetService("UserInputService"))
+workspace = cloneref(game:GetService("Workspace"))
+player = players.LocalPlayer
+camera = workspace.CurrentCamera
+modules = {
     enums = instanceSafeRequire(replicatedstorage.Modules.EnumLibrary),
     fighter = instanceSafeRequire(player.PlayerScripts.Controllers.FighterController),
     camcontrol = instanceSafeRequire(player.PlayerScripts.Controllers.CameraController),
     utility = instanceSafeRequire(replicatedstorage.Modules.Utility)
 }
-local MATCH_ID_ATTRS = {"MatchId", "DuelId", "RoundId", "GameId", "MatchUUID", "ArenaId", "InstanceId"}
-local DUEL_STATE_ATTRS = {"InDuel", "InMatch", "InRound", "InGame", "InFight", "IsInMatch", "IsInDuel", "MatchActive", "Fighting"}
-local SPAWN_SAFE_ATTRS = {"InSpawn", "InLobby", "IsSpectating", "InSafeZone", "InIntermission", "IsRespawning"}
-local function inLive(targetPlr)
+MATCH_ID_ATTRS = {"MatchId", "DuelId", "RoundId", "GameId", "MatchUUID", "ArenaId", "InstanceId"}
+DUEL_STATE_ATTRS = {"InDuel", "InMatch", "InRound", "InGame", "InFight", "IsInMatch", "IsInDuel", "MatchActive", "Fighting"}
+SPAWN_SAFE_ATTRS = {"InSpawn", "InLobby", "IsSpectating", "InSafeZone", "InIntermission", "IsRespawning"}
+function inLive(targetPlr)
     if not targetPlr then return false end
     local live = workspace:FindFirstChild("Live")
     if not live then return false end
@@ -5635,7 +5784,7 @@ local function inLive(targetPlr)
     end
     return false
 end
-local function plrMid(targetPlr)
+function plrMid(targetPlr)
     if not targetPlr then return nil end
     for _, key in ipairs(MATCH_ID_ATTRS) do
         local v = targetPlr:GetAttribute(key)
@@ -5654,7 +5803,7 @@ local function plrMid(targetPlr)
     end
     return nil
 end
-local function liveMatch()
+function liveMatch()
     local lp = player
     if not lp then return false end
     for _, key in ipairs(SPAWN_SAFE_ATTRS) do
@@ -5716,8 +5865,8 @@ local function liveMatch()
     end
     return false
 end
-local _instanceLobbyCache = { t = 0, v = true }
-local function lobbyCache()
+_instanceLobbyCache = { t = 0, v = true }
+function lobbyCache()
     local now = os.clock()
     if now - _instanceLobbyCache.t < 0.15 then
         return _instanceLobbyCache.v
@@ -5728,7 +5877,7 @@ local function lobbyCache()
 end
 getgenv().InstanceIsInActiveMatch = liveMatch
 getgenv().InstanceIsInLobby = lobbyCache
-local config = {
+config = {
     target = {
         enabled = false,
         character = nil,
@@ -5842,7 +5991,7 @@ local config = {
         fontName = "gotham",
     },
 }
-local ragePerf = {
+ragePerf = {
     lastAttackTick = 0,
     hitPartByPlayer = {},
     lastHitAtByPlayer = {},
@@ -5858,7 +6007,7 @@ local ragePerf = {
     lastRageAmmoText = "",
     lastRageColor = nil,
 }
-local vhState = {
+vhState = {
     active = false,
     hrp = nil,
     mainConnection = nil,
@@ -5866,9 +6015,9 @@ local vhState = {
     currentVoidPos = nil,
     lastTeleportTime = 0
 }
-local localfighter = modules.fighter.LocalFighter
-local oldpos
-local indicator = Drawing.new("Circle")
+localfighter = modules.fighter.LocalFighter
+oldpos = nil
+indicator = Drawing.new("Circle")
 indicator.Thickness = 1.5
 indicator.NumSides = 36
 indicator.Filled = false
@@ -5876,7 +6025,7 @@ indicator.Transparency = 1
 indicator.Visible = false
 indicator.Radius = 12
 indicator.Color = Color3.fromRGB(255, 50, 50)
-local indicatoroutline = Drawing.new("Circle")
+indicatoroutline = Drawing.new("Circle")
 indicatoroutline.Thickness = 4
 indicatoroutline.NumSides = 36
 indicatoroutline.Filled = false
@@ -5884,18 +6033,18 @@ indicatoroutline.Transparency = 1
 indicatoroutline.Visible = false
 indicatoroutline.Radius = 12
 indicatoroutline.Color = Color3.fromRGB(0, 0, 0)
-local tracerline = Drawing.new("Line")
+tracerline = Drawing.new("Line")
 tracerline.Visible = false
 tracerline.Thickness = 2
 tracerline.Transparency = 1
 tracerline.Color = Color3.fromRGB(0, 186, 255)
-local traceroutline = Drawing.new("Line")
+traceroutline = Drawing.new("Line")
 traceroutline.Visible = false
 traceroutline.Thickness = 4
 traceroutline.Transparency = 1
 traceroutline.Color = Color3.fromRGB(0, 0, 0)
-local lastdamagetime = {}
-local function getweapon()
+lastdamagetime = {}
+function getweapon()
     local viewmodels = workspace:FindFirstChild("ViewModels")
     if not viewmodels then return nil end
     local firstperson = viewmodels:FindFirstChild("FirstPerson")
@@ -5911,7 +6060,7 @@ local function getweapon()
     end
     return nil
 end
-local function muzzlepos()
+function muzzlepos()
     local viewModels = workspace:FindFirstChild("ViewModels")
     if not viewModels then return nil end
     local firstPerson = viewModels:FindFirstChild("FirstPerson")
@@ -5935,28 +6084,28 @@ local function muzzlepos()
     end
     return nil
 end
-local SLOTS = { primary = 1, secondary = 2, melee = 3 }
-local MELEE_NMS = {
+SLOTS = { primary = 1, secondary = 2, melee = 3 }
+MELEE_NMS = {
     ["Battle Axe"] = true, ["Chainsaw"] = true, ["Daggers"] = true, ["Fists"] = true,
     ["Gunblade"] = true, ["Katana"] = true, ["Knife"] = true,
     ["Scythe"] = true, ["Trowel"] = true,
 }
-local INFINITE_AMMO_WEAPONS = {
+INFINITE_AMMO_WEAPONS = {
     ["Energy Rifle"] = true,
     ["Energy Pistols"] = true,
 }
-local function isInfiniteWeapon()
+function isInfiniteWeapon()
     local w = getweapon()
     if not w then return false end
     return INFINITE_AMMO_WEAPONS[w] == true
 end
-local function wantSlot()
+function wantSlot()
     return SLOTS[config.target.weaponPick or "primary"] or 1
 end
-local function pickMelee()
+function pickMelee()
     return (config.target.weaponPick or "primary") == "melee"
 end
-local function getammo()
+function getammo()
     if isInfiniteWeapon() then return nil, nil, false end
     local success, controller = pcall(function()
         return instanceSafeRequire(player.PlayerScripts.Controllers.FighterController)
@@ -5982,27 +6131,27 @@ local function getammo()
     end
     return 0, 0, pickMelee()
 end
-local function meleeNm(nm)
+function meleeNm(nm)
     if type(nm) ~= "string" or nm == "" then return false end
     if nm:lower():find("melee", 1, true) then return true end
     return MELEE_NMS[nm] == true
 end
-local function itemMelee(item)
+function itemMelee(item)
     if not item then return false end
     local nm = item:Get("Name") or item.Name
     if meleeNm(nm) then return true end
     local t = item:Get("ItemType") or item:Get("Type") or item:Get("Category")
     return type(t) == "string" and t:lower():find("melee", 1, true) ~= nil
 end
-local function isSling(weapon)
+function isSling(weapon)
     return weapon and weapon:lower():find("slingshot", 1, true) ~= nil
 end
-local function lfItems()
+function lfItems()
     local lf = modules.fighter and modules.fighter.LocalFighter
     if not lf then return nil end
     return lf.Items
 end
-local function slotItem(slotIdx)
+function slotItem(slotIdx)
     local items = lfItems()
     if not items then return nil end
     if items[slotIdx] then return items[slotIdx] end
@@ -6030,7 +6179,7 @@ local function slotItem(slotIdx)
     end)
     return ordered[slotIdx]
 end
-local function whichSlot(item)
+function whichSlot(item)
     if not item then return nil end
     local items = lfItems()
     local oid = item:Get("ObjectID")
@@ -6049,8 +6198,8 @@ local function whichSlot(item)
     if itemMelee(item) then return 3 end
     return nil
 end
-local rageLastSlotForce = 0
-local function pressSlot(slotIdx)
+rageLastSlotForce = 0
+function pressSlot(slotIdx)
     if IS_MOBILE then
         return
     end
@@ -6068,13 +6217,13 @@ local function pressSlot(slotIdx)
         if keyrelease then pcall(keyrelease, ({ 0x31, 0x32, 0x33 })[slotIdx]) end
     end
 end
-local function rageOn()
+function rageOn()
     if Toggles and Toggles.TargetOn then
         return Toggles.TargetOn.Value == true
     end
     return config.target.rageMasterOn == true
 end
-local function eqSlot()
+function eqSlot()
     if not rageOn() then return end
     local want = wantSlot()
     local lf = modules.fighter and modules.fighter.LocalFighter
@@ -6109,7 +6258,7 @@ local function eqSlot()
         pressSlot(want)
     end
 end
-local function itemReload()
+function itemReload()
     if isInfiniteWeapon() then return false end
     local lf = modules.fighter and modules.fighter.LocalFighter
     if not lf or not lf.EquippedItem then return false end
@@ -6128,7 +6277,7 @@ local function itemReload()
     local started = config.state.reloadStartedAt or 0
     return started > 0 and (tick() - started) < 1.75
 end
-local function tickAmmo()
+function tickAmmo()
     if isInfiniteWeapon() then
         config.state.outofammo = false
         config.state.reloading = false
@@ -6162,7 +6311,7 @@ local function tickAmmo()
         end
     end
 end
-local function reloadHide(sling)
+function reloadHide(sling)
     if not (config.state.reloading and config.ragestatus.hideOnReload) then
         return false
     end
@@ -6181,11 +6330,11 @@ local function reloadHide(sling)
     end
     return true
 end
-local function isteammate(targetplayer)
+function isteammate(targetplayer)
     if not targetplayer then return false end
     return player:GetAttribute("TeamID") == targetplayer:GetAttribute("TeamID")
 end
-local function valid(char)
+function valid(char)
     if not char or not char.Parent then return false end
     local humanoid = char:FindFirstChildOfClass("Humanoid")
     if not humanoid or humanoid.Health <= 0 then return false end
@@ -6194,7 +6343,7 @@ local function valid(char)
     if not targetplayer or isteammate(targetplayer) then return false end
     return true
 end
-local function nearest()
+function nearest()
     local cursorpos
     if IS_MOBILE then
         if MOBILE_TOUCH_STATE.touching then
@@ -6233,7 +6382,7 @@ local function nearest()
     end
     return besttarget
 end
-local function hitpartfromname(character, partname)
+function hitpartfromname(character, partname)
     if not character then return nil end
     if partname == "Closest" then
         local mypos = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
@@ -6256,7 +6405,7 @@ local function hitpartfromname(character, partname)
         return character:FindFirstChild(partname) or character:FindFirstChild("Head")
     end
 end
-local function updatevel()
+function updatevel()
     if not config.target.character or not config.prediction.enabled then
         config.prediction.velocity = Vector3.new(0, 0, 0)
         config.prediction.lastposition = nil
@@ -6276,7 +6425,7 @@ local function updatevel()
         config.prediction.lasttime = now
     end
 end
-local function predict(targetpart, origin)
+function predict(targetpart, origin)
     if not config.prediction.enabled or not targetpart then
         return targetpart and targetpart.Position or Vector3.new()
     end
@@ -6290,7 +6439,7 @@ local function predict(targetpart, origin)
     local totaltime = (traveltime + ping) * config.prediction.multiplier
     return basepos + (config.prediction.velocity * totaltime)
 end
-local function canuse()
+function canuse()
     local char = player.Character
     if not char then return false end
     local humanoid = char:FindFirstChildOfClass("Humanoid")
@@ -6300,10 +6449,10 @@ local function canuse()
     if current == nil then return true end
     return current > 0 or melee
 end
-local function clampVs(v)
+function clampVs(v)
     return math.clamp(tonumber(v) or 1, 0.1, 2)
 end
-local function randVs(minT, maxT)
+function randVs(minT, maxT)
     local a = clampVs(minT)
     local b = clampVs(maxT)
     if b < a then
@@ -6314,23 +6463,23 @@ local function randVs(minT, maxT)
     end
     return a + math.random() * (b - a)
 end
-local vfrLim, vfrDead = 2147483646, 1147483646
-local vfrSnap = { cf = nil, lv = nil, av = nil }
-local function clrVoidSnap()
+vfrLim, vfrDead = 2147483646, 1147483646
+vfrSnap = { cf = nil, lv = nil, av = nil }
+function clrVoidSnap()
     vfrSnap.cf, vfrSnap.lv, vfrSnap.av = nil, nil, nil
 end
-local function voidHrp()
+function voidHrp()
     local char = player.Character
     return char and char:FindFirstChild("HumanoidRootPart")
 end
-local function rndSkip(mi, ma, dmi, dma)
+function rndSkip(mi, ma, dmi, dma)
     local val = math.random(mi, ma)
     while val >= dmi and val <= dma do
         val = math.random(mi, ma)
     end
     return val
 end
-local function snapVoid(hrp)
+function snapVoid(hrp)
     if not hrp then return end
     if lobbyCache() then return end
     vfrSnap.cf = hrp.CFrame
@@ -6355,7 +6504,7 @@ runsvc:BindToRenderStep("vfr_csync", Enum.RenderPriority.First.Value, function()
         hrp.AssemblyAngularVelocity = vfrSnap.av
     end)
 end)
-local function atkCfg()
+function atkCfg()
     if pickMelee() and not config.target.attackCustomEnabled then
         local drop = tonumber(config.target.meleeFeetDrop) or 3.5
         return {
@@ -6394,11 +6543,11 @@ local function atkCfg()
         radius = 0,
     }
 end
-local function setOrbH(weapon)
+function setOrbH(weapon)
     local settings = atkCfg()
     config.orbit.height = settings.height
 end
-local function orbBase(root)
+function orbBase(root)
     if not root then
         return Vector3.zero
     end
@@ -6411,15 +6560,15 @@ local function orbBase(root)
         + (right * settings.side)
         + Vector3.new(0, settings.vertical, 0)
 end
-local function setOrbR()
+function setOrbR()
     local settings = atkCfg()
     config.orbit.radius = settings.radius or 0
 end
-local function refreshAtk()
+function refreshAtk()
     setOrbH(getweapon())
     setOrbR()
 end
-local function stopsync()
+function stopsync()
     if not config.state.csyncactive then return end
     if config.orbit.connection then
         config.orbit.connection:Disconnect()
@@ -6444,10 +6593,10 @@ local function stopsync()
     config.voidspam.phase = nil
     oldpos = nil
 end
-local function isHidingPhase()
+function isHidingPhase()
     return config.voidspam.enabled and config.voidspam.phase == "hide"
 end
-local function tickVoidSpam()
+function tickVoidSpam()
     if not config.voidspam.enabled then return end
     local now = tick()
     local elapsed = now - config.voidspam.lastswitch
@@ -6469,11 +6618,11 @@ local function tickVoidSpam()
         config.voidspam.lastswitch = now
     end
 end
-local function voidOk(sling)
+function voidOk(sling)
     if not sling then return false end
     return config.voidspam.enabled or config.state.outofammo
 end
-local function tickVoid(sling, root)
+function tickVoid(sling, root)
     if sling then
         clrVoidSnap()
         return false
@@ -6519,18 +6668,18 @@ local function tickVoid(sling, root)
     clrVoidSnap()
     return false
 end
-local function hideShot()
+function hideShot()
     if not config.voidspam.enabled then return end
     if isSling(getweapon()) then return end
 end
-local function voidhide()
+function voidhide()
     if vhState.active then return end
     vhState.active = true
     if not config.state.csyncactive then
         startsync()
     end
 end
-local stopvoid = function()
+stopvoid = function()
     vhState.active = false
     vhState.currentVoidPos = nil
     if vhState.mainConnection then
@@ -6538,7 +6687,7 @@ local stopvoid = function()
         vhState.mainConnection = nil
     end
 end
-local function startsync()
+function startsync()
     if config.state.csyncactive then return end
     if config.target.immune then return end
     if not config.target.character or not valid(config.target.character) then return end
@@ -6641,7 +6790,7 @@ local function startsync()
         end
     end)
 end
-local function autoshoot()
+function autoshoot()
     if not isSling(getweapon()) and config.voidspam.enabled and config.voidspam.phase == "hide" then return end
     if not config.target.enabled or not config.target.character or not config.target.autoshoot then return end
     if config.target.immune then return end
@@ -6703,7 +6852,7 @@ local function autoshoot()
         hideShot()
     end
 end
-local oldcamupdate = modules.camcontrol.Update
+oldcamupdate = modules.camcontrol.Update
 modules.camcontrol.Update = function(...)
     if getgenv().InstanceUndergroundEnabled then
         return oldcamupdate(...)
@@ -6712,13 +6861,13 @@ modules.camcontrol.Update = function(...)
     end
     return oldcamupdate(...)
 end
-local immuneList = {}
-local onImmune = {}
-local onVulnerable = {}
-local function bindimmune(callback)
+immuneList = {}
+onImmune = {}
+onVulnerable = {}
+function bindimmune(callback)
     table.insert(onImmune, callback)
 end
-local function bindvulnerable(callback)
+function bindvulnerable(callback)
     table.insert(onVulnerable, callback)
 end
 runsvc.Heartbeat:Connect(function()
@@ -6754,7 +6903,7 @@ bindvulnerable(function(plr)
         end
     end
 end)
-local function cleartarget()
+function cleartarget()
     config.target.enabled = false
     stopsync()
     config.target.character = nil
@@ -6764,7 +6913,7 @@ local function cleartarget()
     config.target.immune = false
     indicator.Color = Color3.fromRGB(255, 50, 50)
 end
-local function settarget(char)
+function settarget(char)
     if not char then return end
     local targetplr = players:GetPlayerFromCharacter(char)
     config.target.enabled = true
@@ -6782,14 +6931,14 @@ local function settarget(char)
         startsync()
     end
 end
-local sling = {
+sling = {
     enabled = false,
     connections = {}
 }
-local function checksling()
+function checksling()
     return isSling(getweapon())
 end
-local function nearplr()
+function nearplr()
     local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
     if not root then return nil end
     local found, best = nil, math.huge
@@ -6805,7 +6954,7 @@ local function nearplr()
     end
     return found
 end
-local function slingshotTP()
+function slingshotTP()
     if sling.connections.touch then return end
     sling.connections.touch = workspace.DescendantAdded:Connect(function(d)
         if d:IsA("BasePart") or d:IsA("Model") then
@@ -6832,18 +6981,18 @@ local function slingshotTP()
         end
     end)
 end
-local function stopslingTP()
+function stopslingTP()
     if sling.connections.touch then
         sling.connections.touch:Disconnect()
         sling.connections.touch = nil
     end
 end
-local function targetpos()
+function targetpos()
     if not config.target.character then return nil end
     local root = config.target.character:FindFirstChild("HumanoidRootPart")
     return root and root.Position
 end
-local function updatesling()
+function updatesling()
     local slingon = checksling()
     local hastarget = config.target.enabled and config.target.character ~= nil
     if slingon then
@@ -6873,7 +7022,7 @@ local function updatesling()
         vhState.active = false
     end
 end
-local function fflag()
+function fflag()
     local hastarget = config.target.enabled and config.target.character and valid(config.target.character)
     local slingon = checksling()
     if hastarget and slingon then
@@ -6886,7 +7035,7 @@ local function fflag()
         end)
     end
 end
-local targetHudAnimLast = tick()
+targetHudAnimLast = tick()
 runsvc.RenderStepped:Connect(function()
     local inLobby = getgenv().InstanceIsInLobby and getgenv().InstanceIsInLobby()
     local hudNeeded = config.visualizer.enabled
@@ -6964,15 +7113,15 @@ ragebot.player = player
 ragebot.eqSlot = eqSlot
 ragebot.refreshAtk = refreshAtk
 do
-local config = ragebot.config
-local ragePerf = ragebot.ragePerf
-local getammo = ragebot.getammo
-local muzzlepos = ragebot.muzzlepos
-local valid = ragebot.valid
-local player = ragebot.player
-local vhState = ragebot.vhState
-local camera = workspace.CurrentCamera
-local function mkStatusLbl()
+config = ragebot.config
+ragePerf = ragebot.ragePerf
+getammo = ragebot.getammo
+muzzlepos = ragebot.muzzlepos
+valid = ragebot.valid
+player = ragebot.player
+vhState = ragebot.vhState
+camera = workspace.CurrentCamera
+function mkStatusLbl()
     local label = getgenv().InstanceTrackDrawingText(Drawing.new("Text"))
     label.Size = 13
     label.Font = 2
@@ -6985,9 +7134,9 @@ local function mkStatusLbl()
     end)
     return label
 end
-local rageStatusLine1 = mkStatusLbl()
-local rageStatusLine2 = mkStatusLbl()
-local function styleStatusLbl(label)
+rageStatusLine1 = mkStatusLbl()
+rageStatusLine2 = mkStatusLbl()
+function styleStatusLbl(label)
     label.Size = 13
     label.Font = 2
     label.Outline = true
@@ -6996,7 +7145,7 @@ local function styleStatusLbl(label)
         label.OutlineColor = Color3.fromRGB(0, 0, 0)
     end)
 end
-local function statusAnchor()
+function statusAnchor()
     if config.ragestatus.mode == "muzzle" then
         local mp = muzzlepos and muzzlepos()
         if mp then
@@ -7016,10 +7165,10 @@ local function statusAnchor()
         config.ragestatus.staticOffsetY or 0
     )
 end
-local function rageActive()
+function rageActive()
     return config.target.enabled or config.target.auto or config.voidspam.enabled
 end
-local function killNm()
+function killNm()
     if config.target.lastplayer then
         return config.target.lastplayer.Name
     end
@@ -7031,7 +7180,7 @@ local function killNm()
     end
     return "target"
 end
-local function inVoid()
+function inVoid()
     if vhState.active then return true end
     if config.voidspam.enabled and config.voidspam.phase == "hide" and isSling(getweapon()) then
         return true
@@ -7041,7 +7190,7 @@ local function inVoid()
     end
     return false
 end
-local function isKilling()
+function isKilling()
     if not rageActive() then
         return false
     end
@@ -7065,14 +7214,14 @@ local function isKilling()
     end
     return false
 end
-local function hudAmmo()
+function hudAmmo()
     if isInfiniteWeapon() then return "∞" end
     local cur, maxAmmo, melee = getammo()
     if cur == nil then return "∞" end
-    if melee then return "近戰" end
+    if melee then return "melee" end
     return string.format("%d/%d", math.floor(cur or 0), math.max(math.floor(maxAmmo or 0), 0))
 end
-local function fmtVsTime(minT, maxT)
+function fmtVsTime(minT, maxT)
     local a = clampVs(minT)
     local b = clampVs(maxT)
     if b < a then
@@ -7083,18 +7232,18 @@ local function fmtVsTime(minT, maxT)
     end
     return string.format("%.1f-%.1fs", a, b)
 end
-local function vsDetail()
+function vsDetail()
     if not config.voidspam.enabled then
         return ""
     end
     local vs = config.voidspam
     return string.format(
-        "虛空 %s 攻擊 · %s 隱藏",
+        "void %s atk · %s hide",
         fmtVsTime(vs.shoot_min, vs.shoot_max),
         fmtVsTime(vs.hide_min, vs.hide_max)
     )
 end
-local function rageLines()
+function rageLines()
     local now = tick()
     if isKilling() then
         if not ragePerf.killStartAt then
@@ -7104,19 +7253,19 @@ local function rageLines()
         ragePerf.killStartAt = nil
     end
     if config.state.reloading then
-        return "狂暴：虛空隱藏", "換彈中"
+        return "ragebot: void hide", "reloading"
     end
     if inVoid() then
         local det = vsDetail()
-        return "狂暴：虛空隱藏", det ~= "" and det or ""
+        return "ragebot: void hide", det ~= "" and det or ""
     end
     if isKilling() then
         local name = killNm()
         local elapsed = now - (ragePerf.killStartAt or now)
         local hum = config.target.character and config.target.character:FindFirstChildOfClass("Humanoid")
-        local main = string.format("狂暴：攻擊中 (%s) · %.1f秒", name, elapsed)
+        local main = string.format("ragebot : attacking (%s) · %.1fs", name, elapsed)
         local detailParts = {}
-        local hpBit = hum and string.format("%.0f 血", hum.Health) or "血量 ?"
+        local hpBit = hum and string.format("%.0f hp", hum.Health) or "hp ?"
         detailParts[#detailParts + 1] = hpBit
         local voidDetail = vsDetail()
         if voidDetail ~= "" then
@@ -7126,12 +7275,12 @@ local function rageLines()
     end
     if rageActive() and config.target.enabled and config.target.character then
         local hum = config.target.character:FindFirstChildOfClass("Humanoid")
-        local hpBit = hum and string.format("%.0f 血", hum.Health) or "已鎖定"
-        return "狂暴：就緒", hpBit
+        local hpBit = hum and string.format("%.0f hp", hum.Health) or "locked"
+        return "ragebot: ready", hpBit
     end
-    return "狂暴：待機", ""
+    return "ragebot: idle", ""
 end
-local function drawStatus()
+function drawStatus()
     if not config.ragestatus.enabled or shouldSuppressGameplayOverlays() then
         rageStatusLine1.Visible = false
         rageStatusLine2.Visible = false
@@ -7182,12 +7331,12 @@ end
 ragebot.clrVoidSnap = clrVoidSnap
 end
 do
-local config = ragebot.config
-local nearest = ragebot.nearest
-local settarget = ragebot.settarget
-local cleartarget = ragebot.cleartarget
-local stopvoid = ragebot.stopvoid
-local function togglekey()
+config = ragebot.config
+nearest = ragebot.nearest
+settarget = ragebot.settarget
+cleartarget = ragebot.cleartarget
+stopvoid = ragebot.stopvoid
+function togglekey()
     if config.target.auto then return end
     if config.target.enabled and config.target.character then
         cleartarget()
@@ -7199,11 +7348,12 @@ local function togglekey()
         end
     end
 end
-local rageui = {
-    targetgroup = Tabs.Combat:AddRightTabbox()
+noirTabYield("戰鬥 · 目標")
+rageui = {
+targetgroup = Tabs.Combat:AddRightTabbox()
 }
-rageui.ragebottab = rageui.targetgroup:AddTab('狂暴')
-rageui.ragebotvisualtab = rageui.targetgroup:AddTab('視覺化')
+rageui.ragebottab = rageui.targetgroup:AddTab('狂暴自瞄')
+rageui.ragebotvisualtab = rageui.targetgroup:AddTab('Visualizer')
 rageui.ragebottab:AddToggle("TargetOn", {
     Text = "啟用",
     Default = false,
@@ -7221,7 +7371,7 @@ rageui.ragebottab:AddToggle("TargetOn", {
         end
     end
 }):AddKeyPicker("TargetKey", {
-    Text = "狂暴",
+    Text = "狂暴自瞄",
     Default = "None",
     Mode = "Toggle",
     Callback = function() togglekey() end
@@ -7231,9 +7381,9 @@ rageui.ragebottab:AddToggle("AutoTarget", {
     Default = false,
     Callback = function(val) config.target.auto = val end
 })
-local attackUnderVisGate = { Type = "Toggle", Value = false }
-local attackCustomVisGate = { Type = "Toggle", Value = false }
-local function syncAtkDeps()
+attackUnderVisGate = { Type = "Toggle", Value = false }
+attackCustomVisGate = { Type = "Toggle", Value = false }
+function syncAtkDeps()
     local mode = config.target.attackPosition or "default"
     local custom = config.target.attackCustomEnabled == true
     attackUnderVisGate.Value = (mode == "under" and not custom)
@@ -7245,7 +7395,7 @@ local function syncAtkDeps()
         attackCustomDep:Update()
     end
 end
-local attackPosDropdown = rageui.ragebottab:AddDropdown("AutoTargetAttackPos", {
+attackPosDropdown = rageui.ragebottab:AddDropdown("AutoTargetAttackPos", {
     Text = "攻擊位置",
     Default = "default",
     Values = { "default", "under" },
@@ -7260,7 +7410,7 @@ local attackPosDropdown = rageui.ragebottab:AddDropdown("AutoTargetAttackPos", {
 rageui.ragebottab:AddToggle("AttackCustomOverride", {
     Text = "攻擊位置",
     Default = false,
-    Tooltip = "啟用後會覆蓋攻擊位置選單",
+    Tooltip = "overrides attack position dropdown when enabled",
     Callback = function(val)
         config.target.attackCustomEnabled = val
         syncAtkDeps()
@@ -7269,7 +7419,7 @@ rageui.ragebottab:AddToggle("AttackCustomOverride", {
         end
     end,
 })
-local attackUnderDep = rageui.ragebottab:AddDependencyBox()
+attackUnderDep = rageui.ragebottab:AddDependencyBox()
 attackUnderDep:AddSlider("UnderAttackOffset", {
     Text = "下方偏移",
     Default = config.target.underOffset,
@@ -7290,8 +7440,8 @@ attackUnderDep:AddSlider("UnderAttackOffset", {
 attackUnderDep:SetupDependencies({
     { attackUnderVisGate, true },
 })
-local attackCustomDep = rageui.ragebottab:AddDependencyBox()
-local function onAtkCustom()
+attackCustomDep = rageui.ragebottab:AddDependencyBox()
+function onAtkCustom()
     if config.target.attackCustomEnabled and config.state.csyncactive and ragebot.refreshAtk then
         ragebot.refreshAtk()
     end
@@ -7381,7 +7531,7 @@ rageui.ragebottab:AddSlider("ShootAttempts", {
     Min = 1,
     Max = 3,
     Rounding = 0,
-    Suffix = "X 軸",
+    Suffix = "x",
     Callback = function(val)
         config.target.shootAttempts = math.clamp(math.floor(tonumber(val) or 1), 1, 3)
     end,
@@ -7406,7 +7556,7 @@ rageui.ragebottab:AddSlider("PredictMul", {
     Callback = function(val) config.prediction.multiplier = val end
 })
 rageui.ragebottab:AddToggle("VoidSpam", {
-    Text = "虛空連發",
+    Text = "虛空連射",
     Default = false,
     Callback = function(val)
         config.voidspam.enabled = val
@@ -7456,7 +7606,7 @@ rageui.ragebottab:AddSlider('VoidHideTime', {
         config.voidspam.hide_max = val
     end
 })
-local rageStatusToggle = rageui.ragebotvisualtab:AddToggle("RageStatus", {
+rageStatusToggle = rageui.ragebotvisualtab:AddToggle("RageStatus", {
     Text = "狂暴狀態",
     Default = config.ragestatus.enabled,
     Callback = function(val)
@@ -7481,7 +7631,7 @@ local rageStatusToggle = rageui.ragebotvisualtab:AddToggle("RageStatus", {
         end
     end,
 })
-local rageStatusDep = rageui.ragebotvisualtab:AddDependencyBox()
+rageStatusDep = rageui.ragebotvisualtab:AddDependencyBox()
 rageStatusDep:SetupDependencies({
     { rageStatusToggle, true },
 })
@@ -7516,7 +7666,7 @@ rageStatusDep:AddSlider("RageStatusStaticY", {
     end,
 })
 rageStatusDep:AddToggle("RageStatusAmmo", {
-    Text = "顯示彈藥行",
+    Text = "顯示彈藥列",
     Default = true,
     Callback = function(val)
         config.ragestatus.showAmmo = val
@@ -7549,7 +7699,7 @@ rageui.ragebotvisualtab:AddDropdown("VisTracerStart", {
     Callback = function(val) config.visualizer.tracer.start_point = val end
 })
 rageui.ragebotvisualtab:AddToggle("VisTracerOutline", {
-    Text = "軌跡外框",
+    Text = "軌跡描邊",
     Default = true,
     Callback = function(val) config.visualizer.tracer.outline = val end
 })
@@ -7564,20 +7714,20 @@ rageui.ragebotvisualtab:AddSlider("VisTracerThickness", {
 end
 end
 do
-local config = ragebot.config
-local ragePerf = ragebot.ragePerf
-local isRageEnabled = ragebot.isRageEnabled
-local players = cloneref(game:GetService("Players"))
-local player = players.LocalPlayer
-local TextService = game:GetService("TextService")
-local UserInputService = cloneref(game:GetService("UserInputService"))
-local hitNotifEntries = {}
-local hitNotifHpTrack = {}
-local hitNotifHumConn = {}
-local hitNotifCharConn = {}
-local hitNotifResolveQueues = {}
-local hitNotifResolveBusy = {}
-local HIT_NOTIF_ANIM_STYLES = {
+config = ragebot.config
+ragePerf = ragebot.ragePerf
+isRageEnabled = ragebot.isRageEnabled
+players = cloneref(game:GetService("Players"))
+player = players.LocalPlayer
+TextService = game:GetService("TextService")
+UserInputService = cloneref(game:GetService("UserInputService"))
+hitNotifEntries = {}
+hitNotifHpTrack = {}
+hitNotifHumConn = {}
+hitNotifCharConn = {}
+hitNotifResolveQueues = {}
+hitNotifResolveBusy = {}
+HIT_NOTIF_ANIM_STYLES = {
     "fade",
     "slide left",
     "slide right",
@@ -7586,8 +7736,8 @@ local HIT_NOTIF_ANIM_STYLES = {
     "fade bounce",
     "scale",
 }
-local HIT_NOTIF_STACK_WIDTH = 300
-local hitNotifRoot = Library:Create("Frame", {
+HIT_NOTIF_STACK_WIDTH = 300
+hitNotifRoot = Library:Create("Frame", {
     Name = "HitNotifications",
     BackgroundTransparency = 1,
     Size = UDim2.new(0, HIT_NOTIF_STACK_WIDTH, 1, -24),
@@ -7595,7 +7745,7 @@ local hitNotifRoot = Library:Create("Frame", {
     ZIndex = 250,
     Parent = Library.ScreenGui,
 })
-local function getHitNotifScreenPosition()
+function getHitNotifScreenPosition()
     local hn = config.hitNotifications
     local preset = hn.position or "Top Left"
     if preset == "Custom" then
@@ -7618,22 +7768,22 @@ local function getHitNotifScreenPosition()
     }
     return presets[preset] or presets["Top Left"]
 end
-local function applyHitNotifRootPosition()
+function applyHitNotifRootPosition()
     local pos = getHitNotifScreenPosition()
     hitNotifRoot.Position = UDim2.fromOffset(math.floor(pos.X), math.floor(pos.Y))
 end
-local function hnEaseOutCubic(t)
+function hnEaseOutCubic(t)
     return 1 - (1 - t) ^ 3
 end
-local function hnEaseInCubic(t)
+function hnEaseInCubic(t)
     return t * t * t
 end
-local function hnEaseOutBack(t)
+function hnEaseOutBack(t)
     local c1 = 1.70158
     return 1 + (c1 + 1) * (t - 1) ^ 3 + c1 * (t - 1) ^ 2
 end
-local HIT_NOTIF_IN_SAMPLERS = {}
-local HIT_NOTIF_OUT_SAMPLERS = {}
+HIT_NOTIF_IN_SAMPLERS = {}
+HIT_NOTIF_OUT_SAMPLERS = {}
 HIT_NOTIF_IN_SAMPLERS.fade = function(t)
     return hnEaseOutCubic(t), 0, 0, 1
 end
@@ -7687,14 +7837,14 @@ HIT_NOTIF_OUT_SAMPLERS.scale = function(t)
     local e = hnEaseInCubic(t)
     return 1 - e, 0, 0, 1 - e * 0.4
 end
-local function sampleHitNotifAnim(style, t, isOut)
+function sampleHitNotifAnim(style, t, isOut)
     t = math.clamp(t, 0, 1)
     local map = isOut and HIT_NOTIF_OUT_SAMPLERS or HIT_NOTIF_IN_SAMPLERS
     local fn = map[string.lower(style or "fade")] or map.fade
     local a, ox, oy, sc = fn(t)
     return math.clamp(a, 0, 1), ox, oy, math.clamp(sc, 0.01, 1.35)
 end
-local function applyHitNotifVisual(entry, alpha, ox, oy, scale)
+function applyHitNotifVisual(entry, alpha, ox, oy, scale)
     local tr = 1 - math.clamp(alpha, 0, 1)
     entry.outer.BackgroundTransparency = tr
     entry.inner.BackgroundTransparency = tr
@@ -7705,11 +7855,11 @@ local function applyHitNotifVisual(entry, alpha, ox, oy, scale)
     local y = (entry.displayY or entry.targetY or 0) + oy
     entry.outer.Position = UDim2.fromOffset(math.floor(ox + 0.5), math.floor(y + 0.5))
 end
-local function measureHitNotifBox(text, textSize)
+function measureHitNotifBox(text, textSize)
     local bounds = TextService:GetTextSize(text, textSize, Enum.Font.Code, Vector2.new(1000, 40))
     return math.clamp(bounds.X + 20, 200, 540), math.max(bounds.Y + 12, 26)
 end
-local function removeHitNotifEntry(index)
+function removeHitNotifEntry(index)
     local entry = hitNotifEntries[index]
     if entry and entry.outer then
         pcall(function()
@@ -7718,15 +7868,15 @@ local function removeHitNotifEntry(index)
     end
     table.remove(hitNotifEntries, index)
 end
-local function formatHitNotifLine(targetName, dmg, bodyPart)
+function formatHitNotifLine(targetName, dmg, bodyPart)
     return string.format(
-        "擊中 %s，造成 %d 傷害，部位 %s",
+        "hit %s for %d in the %s",
         targetName,
         math.floor(dmg + 0.5),
-        bodyPart or "身體"
+        bodyPart or "Body"
     )
 end
-local function createHitNotifBox(text)
+function createHitNotifBox(text)
     local hn = config.hitNotifications
     local textSize = hn.textSize or 14
     local boxW, boxH = measureHitNotifBox(text, textSize)
@@ -7785,7 +7935,7 @@ local function createHitNotifBox(text)
         boxH = boxH,
     }
 end
-local function pushHitNotification(targetName, dmg, bodyPart)
+function pushHitNotification(targetName, dmg, bodyPart)
     if not config.hitNotifications.enabled or dmg <= 0 then
         return
     end
@@ -7812,7 +7962,7 @@ local function pushHitNotification(targetName, dmg, bodyPart)
         removeHitNotifEntry(#hitNotifEntries)
     end
 end
-local function getPlayerFromHitPart(hitPart)
+function getPlayerFromHitPart(hitPart)
     if not hitPart then
         return nil, nil, nil
     end
@@ -7827,27 +7977,26 @@ local function getPlayerFromHitPart(hitPart)
     local plr = players:GetPlayerFromCharacter(char)
     return plr, hum, hitPart.Name
 end
-local function shouldNotifyPlayerHit(plr)
-    if not config.hitNotifications.enabled or plr == player then
+function shouldNotifyPlayerHit(plr)
+    if not config.hitNotifications.enabled or not plr or plr == player then
         return false
     end
-    local lastShot = getgenv().InstanceCombatLastShotAt or 0
-    if tick() - lastShot < 4 then
-        return true
-    end
-    if config.target.lastplayer == plr then
-        return true
-    end
-    if config.target.enabled and config.target.character then
-        local tp = players:GetPlayerFromCharacter(config.target.character)
-        if tp == plr then
+    -- only notify when *we* recently damaged this player
+    local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+    if hum and localHitTargets then
+        local hit = localHitTargets[hum]
+        if hit and (tick() - (hit.hitAt or 0) <= 2.5) then
             return true
         end
     end
-    local lastHit = ragePerf.lastHitAtByPlayer[plr]
-    return lastHit ~= nil and tick() - lastHit < 4
+    local t = ragePerf and ragePerf.lastHitAtByPlayer and ragePerf.lastHitAtByPlayer[plr]
+    local lastShot = getgenv().InstanceCombatLastShotAt or 0
+    if t and (tick() - t) <= 2.0 and (tick() - lastShot) <= 2.0 then
+        return true
+    end
+    return false
 end
-local function tryClaimHitDamage(plr, hum, bodyPart, allowFallback)
+function tryClaimHitDamage(plr, hum, bodyPart, allowFallback)
     if not hum or not hum.Parent then
         return false
     end
@@ -7871,7 +8020,7 @@ local function tryClaimHitDamage(plr, hum, bodyPart, allowFallback)
     end
     return false
 end
-local function resolveQueuedHitNotif(plr, job)
+function resolveQueuedHitNotif(plr, job)
     local hum = job.hum
     local bodyPart = job.bodyPart
     if not hum or not hum.Parent then
@@ -7894,7 +8043,7 @@ local function resolveQueuedHitNotif(plr, job)
     end
     tryClaimHitDamage(plr, hum, bodyPart, true)
 end
-local function enqueueHitNotifResolve(plr, hum, bodyPart)
+function enqueueHitNotifResolve(plr, hum, bodyPart)
     hitNotifResolveQueues[plr] = hitNotifResolveQueues[plr] or {}
     table.insert(hitNotifResolveQueues[plr], {
         hum = hum,
@@ -7913,7 +8062,7 @@ local function enqueueHitNotifResolve(plr, hum, bodyPart)
         hitNotifResolveBusy[plr] = false
     end)
 end
-local function pollHitNotifHealth()
+function pollHitNotifHealth()
     if not config.hitNotifications.enabled then
         return
     end
@@ -7921,11 +8070,17 @@ local function pollHitNotifHealth()
         if plr == player then
             continue
         end
-        if not shouldNotifyPlayerHit(plr) then
-            continue
-        end
         local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
         if not hum then
+            continue
+        end
+        -- only track / notify players we ourselves hit recently
+        local localHit = localHitTargets and localHitTargets[hum]
+        if not localHit or (tick() - (localHit.hitAt or 0) > 2.5) then
+            hitNotifHpTrack[plr] = hum.Health
+            continue
+        end
+        if not shouldNotifyPlayerHit(plr) then
             continue
         end
         local last = hitNotifHpTrack[plr]
@@ -7935,10 +8090,12 @@ local function pollHitNotifHealth()
         end
         local cur = hum.Health
         if cur < last - 0.01 then
-            local bodyPart = ragePerf.hitPartByPlayer[plr] or config.target.hitpart or "Body"
+            local bodyPart = (localHit and localHit.bodyPart) or (ragePerf.hitPartByPlayer and ragePerf.hitPartByPlayer[plr]) or (config.target and config.target.hitpart) or "Body"
             pushHitNotification(plr.Name, last - cur, bodyPart)
             hitNotifHpTrack[plr] = cur
-            ragePerf.lastHitAtByPlayer[plr] = tick()
+            if ragePerf and ragePerf.lastHitAtByPlayer then
+                ragePerf.lastHitAtByPlayer[plr] = tick()
+            end
             if cur <= 0 then
                 local tryKill = getgenv().InstanceTryKillSound
                 if tryKill then
@@ -7950,7 +8107,7 @@ local function pollHitNotifHealth()
         end
     end
 end
-local function recordLocalHitTarget(plr, hum, bodyPart)
+function recordLocalHitTarget(plr, hum, bodyPart)
     if not plr or not hum or plr == player then
         return
     end
@@ -7961,7 +8118,7 @@ local function recordLocalHitTarget(plr, hum, bodyPart)
         lastHp = hum.Health,
     }
 end
-local function notifyProjectileImpact(hitPart)
+function notifyProjectileImpact(hitPart)
     if not hitPart then
         return
     end
@@ -7981,7 +8138,7 @@ local function notifyProjectileImpact(hitPart)
     enqueueHitNotifResolve(plr, hum, bodyPart)
 end
 ragebot.notifyProjectileImpact = notifyProjectileImpact
-local function onTargetHealthChanged(plr, newHp)
+function onTargetHealthChanged(plr, newHp)
     if not config.hitNotifications.enabled then
         return
     end
@@ -7993,7 +8150,7 @@ local function onTargetHealthChanged(plr, newHp)
         hitNotifHpTrack[plr] = newHp
     end
 end
-local function unbindHitNotifPlayer(plr)
+function unbindHitNotifPlayer(plr)
     if hitNotifHumConn[plr] then
         hitNotifHumConn[plr]:Disconnect()
         hitNotifHumConn[plr] = nil
@@ -8006,7 +8163,7 @@ local function unbindHitNotifPlayer(plr)
     hitNotifResolveQueues[plr] = nil
     hitNotifResolveBusy[plr] = nil
 end
-local function bindHitNotifCharacter(plr, char)
+function bindHitNotifCharacter(plr, char)
     if plr == player or not char then
         return
     end
@@ -8079,7 +8236,7 @@ local function bindHitNotifCharacter(plr, char)
         end
     end)
 end
-local function bindHitNotifPlayer(plr)
+function bindHitNotifPlayer(plr)
     if plr == player then
         return
     end
@@ -8098,7 +8255,7 @@ players.PlayerRemoving:Connect(unbindHitNotifPlayer)
 for _, plr in players:GetPlayers() do
     bindHitNotifPlayer(plr)
 end
-local function updateHitNotifications(dt)
+function updateHitNotifications(dt)
     local hn = config.hitNotifications
     if not hn.enabled or shouldSuppressGameplayOverlays() then
         hitNotifRoot.Visible = false
@@ -8177,7 +8334,8 @@ end
 ragebot.hitNotifAnimStyles = HIT_NOTIF_ANIM_STYLES
 ragebot.applyHitNotifRootPosition = applyHitNotifRootPosition
 end
-local frame = Tabs.Character:AddRightGroupbox('個人檔案')
+noirTabYield("角色 · 個人資料")
+frame = Tabs.Character:AddRightGroupbox('Profile')
 if not config then config = {} end
 if not config.profile then
     config.profile = {
@@ -8243,26 +8401,26 @@ task.spawn(function()
         task.wait(0.4)
     end
 end)
-local FrameScriptsufhner = Tabs.Character:AddLeftTabbox()
-local nnTab = FrameScriptsufhner:AddTab("名稱")
-local skinTab = FrameScriptsufhner:AddTab("皮膚")
-local p = game:GetService("Players").LocalPlayer
+FrameScriptsufhner = Tabs.Character:AddLeftTabbox()
+nnTab = FrameScriptsufhner:AddTab("名稱")
+skinTab = FrameScriptsufhner:AddTab("皮膚")
+p = game:GetService("Players").LocalPlayer
 if not config.profile.namespoof then 
     config.profile.namespoof = { enabled = false, value = "hi", verified = false, premium = false }
 end
 if not config.profile.skinchanger then
     config.profile.skinchanger = { enabled = false, userid = "1" }
 end
-local lastSpoof = ""
-local checkupdating = false
-local function escape(str)
+lastSpoof = ""
+checkupdating = false
+function escape(str)
     return str:gsub("([^%w])", "%%%1")
 end
-local function clearbadges(str)
+function clearbadges(str)
     if typeof(str) ~= "string" then return "" end
     return str:gsub(utf8.char(0xE000), ""):gsub(utf8.char(0xE001), "")
 end
-local function u(c)
+function u(c)
     if not config.profile.namespoof.enabled then return end
     local baseName = clearbadges(config.profile.namespoof.value or "hi")
     local v = (config.profile.namespoof.premium and utf8.char(0xE001) or "") .. (config.profile.namespoof.verified and utf8.char(0xE000) or "")
@@ -8277,7 +8435,7 @@ local function u(c)
         end
     end
 end
-local function s()
+function s()
     if not config.profile.namespoof.enabled or checkupdating then return end
     checkupdating = true
     local baseName = clearbadges(config.profile.namespoof.value or "hi")
@@ -8297,7 +8455,7 @@ local function s()
     lastSpoof = curspoof
     checkupdating = false
 end
-local function applyskin(c)
+function applyskin(c)
     if not (config.profile.skinchanger.enabled and c) then return end
     local h = c:WaitForChild("Humanoid", 5)
     local targetId = tonumber(config.profile.skinchanger.userid)
@@ -8351,7 +8509,7 @@ nnTab:AddToggle("NameSpoofVerified", {
     end
 })
 nnTab:AddToggle("NameSpoofPremium", {
-    Text = "高級會員",
+    Text = "高級",
     Default = false,
     Callback = function(val)
         config.profile.namespoof.premium = val
@@ -8366,7 +8524,7 @@ nnTab:AddInput("NameSpoofValue", {
     Default = "hi",
     Numeric = false,
     Finished = false,
-    Placeholder = "輸入名稱...",
+    Placeholder = "Type name...",
     Callback = function(val)
         config.profile.namespoof.value = clearbadges(val or "hi")
         if config.profile.namespoof.enabled then
@@ -8390,7 +8548,7 @@ skinTab:AddInput("SkinChangerValue", {
     Default = "1",
     Numeric = true,
     Finished = true,
-    Placeholder = "輸入使用者 ID...",
+    Placeholder = "Type User ID...",
     Callback = function(val)
         config.profile.skinchanger.userid = val or "1"
         if config.profile.skinchanger.enabled and p.Character then
@@ -8402,7 +8560,7 @@ p.CharacterAdded:Connect(function(c)
     u(c)
     applyskin(c)
 end)
-local function handlenewdescendant(d)
+function handlenewdescendant(d)
     if not config.profile.namespoof.enabled or checkupdating then return end
     if not (d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox")) then return end
     if not d.Text then return end
@@ -8425,10 +8583,10 @@ game.DescendantAdded:Connect(handlenewdescendant)
 pcall(function()
     game:GetService("CoreGui").DescendantAdded:Connect(handlenewdescendant)
 end)
-local FrameScriptStats = Tabs.Character:AddLeftTabbox()
-local fpsTab = FrameScriptStats:AddTab("FPS")
-local msTab = FrameScriptStats:AddTab("延遲")
-local regionTab = FrameScriptStats:AddTab("地區")
+FrameScriptStats = Tabs.Character:AddLeftTabbox()
+fpsTab = FrameScriptStats:AddTab("FPS")
+msTab = FrameScriptStats:AddTab("延遲")
+regionTab = FrameScriptStats:AddTab("地區")
 if not config.profile.fpsspoof then
     config.profile.fpsspoof = { enabled = false, value = "1", fraud = false }
 end
@@ -8459,10 +8617,10 @@ end
 if _G.MSFraudThread then
     _G.MSFraudThread = false
 end
-local PlayerGui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
-local foundLabels = {}
-local foundRegionLabels = {}
-local function findLabels(parent)
+PlayerGui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+foundLabels = {}
+foundRegionLabels = {}
+function findLabels(parent)
     local children = parent:GetChildren()
     for i = 1, #children do
         local child = children[i]
@@ -8477,13 +8635,13 @@ local function findLabels(parent)
     end
 end
 findLabels(PlayerGui)
-local lastBaseFPS = nil
-local lastBaseMS = nil
-local fpsTrend = 0
-local msTrend = 0
-local lastFPSTime = 0
-local lastMSTime = 0
-local function getFraudFPS()
+lastBaseFPS = nil
+lastBaseMS = nil
+fpsTrend = 0
+msTrend = 0
+lastFPSTime = 0
+lastMSTime = 0
+function getFraudFPS()
     local base = tonumber(config.profile.fpsspoof.value) or 60
     if lastBaseFPS == nil then
         lastBaseFPS = base
@@ -8514,7 +8672,7 @@ local function getFraudFPS()
     lastBaseFPS = newValue
     return tostring(math.floor(newValue))
 end
-local function getFraudMS()
+function getFraudMS()
     local base = tonumber(config.profile.msspoof.value) or 50
     if lastBaseMS == nil then
         lastBaseMS = base
@@ -8545,7 +8703,7 @@ local function getFraudMS()
     lastBaseMS = newValue
     return tostring(math.floor(newValue))
 end
-local function applyFPSSpoof()
+function applyFPSSpoof()
     for i = 1, #_G.FPSSpoofConnections do
         _G.FPSSpoofConnections[i]:Disconnect()
     end
@@ -8583,7 +8741,7 @@ local function applyFPSSpoof()
         end
     end
 end
-local function applyMSSpoof()
+function applyMSSpoof()
     for i = 1, #_G.MSSpoofConnections do
         _G.MSSpoofConnections[i]:Disconnect()
     end
@@ -8621,7 +8779,7 @@ local function applyMSSpoof()
         end
     end
 end
-local function applyRegionSpoof()
+function applyRegionSpoof()
     for i = 1, #_G.RegionSpoofConnections do
         _G.RegionSpoofConnections[i]:Disconnect()
     end
@@ -8647,7 +8805,7 @@ fpsTab:AddToggle("FPSSpoofEnabled", {
     end
 })
 fpsTab:AddToggle("FPSSpoofFraud", {
-    Text = "欺詐",
+    Text = "偽裝",
     Default = false,
     Callback = function(val)
         config.profile.fpsspoof.fraud = val
@@ -8661,7 +8819,7 @@ fpsTab:AddInput("FPSSpoofValue", {
     Default = "1",
     Numeric = true,
     Finished = false,
-    Placeholder = "輸入 FPS...",
+    Placeholder = "Type FPS...",
     Callback = function(val)
         config.profile.fpsspoof.value = val or "1"
         if config.profile.fpsspoof.enabled then
@@ -8678,7 +8836,7 @@ msTab:AddToggle("MSSpoofEnabled", {
     end
 })
 msTab:AddToggle("MSSpoofFraud", {
-    Text = "欺詐",
+    Text = "偽裝",
     Default = false,
     Callback = function(val)
         config.profile.msspoof.fraud = val
@@ -8692,7 +8850,7 @@ msTab:AddInput("MSSpoofValue", {
     Default = "1",
     Numeric = true,
     Finished = false,
-    Placeholder = "輸入延遲...",
+    Placeholder = "Type MS...",
     Callback = function(val)
         config.profile.msspoof.value = val or "1"
         if config.profile.msspoof.enabled then
@@ -8713,7 +8871,7 @@ regionTab:AddInput("RegionSpoofValue", {
     Default = "lunaragoat",
     Numeric = false,
     Finished = false,
-    Placeholder = "輸入地區...",
+    Placeholder = "Type Region...",
     Callback = function(val)
         config.profile.regionspoof.value = val or "lunaragoat"
         if config.profile.regionspoof.enabled then
@@ -8721,15 +8879,16 @@ regionTab:AddInput("RegionSpoofValue", {
         end
     end
 })
-local v2 = Tabs.Character:AddRightGroupbox('移動')
-local UIS = game:GetService("UserInputService")
-local RS = game:GetService("RunService")
-local LP = game:GetService("Players").LocalPlayer
-local velocityEnabled = false
-local velocitySpeed = 45
-local velocityConn = nil
+noirTabYield("角色 · 移動")
+v2 = Tabs.Character:AddRightGroupbox('移動')
+UIS = game:GetService("UserInputService")
+RS = game:GetService("RunService")
+LP = game:GetService("Players").LocalPlayer
+velocityEnabled = false
+velocitySpeed = 45
+velocityConn = nil
 v2:AddToggle("cframespf_enabled", {
-    Text = "速度",
+    Text = "速度修改",
     Default = false,
     Callback = function(state)
         velocityEnabled = state
@@ -8754,7 +8913,7 @@ v2:AddToggle("cframespf_enabled", {
     end
 })
 v2:AddSlider("spdd_value", {
-    Text = "移動速度",
+    Text = "速度數值",
     Default = 45,
     Min = 1,
     Max = 200,
@@ -8764,12 +8923,12 @@ v2:AddSlider("spdd_value", {
         velocitySpeed = value
     end
 })
-local flyEnabled = false
-local flySpeed = 50
-local flyConn = nil
-local bodyVelocity = nil
-local bodyGyro = nil
-local function cleanupFly()
+flyEnabled = false
+flySpeed = 50
+flyConn = nil
+bodyVelocity = nil
+bodyGyro = nil
+function cleanupFly()
     if flyConn then flyConn:Disconnect(); flyConn = nil end
     if bodyVelocity then bodyVelocity:Destroy(); bodyVelocity = nil end
     if bodyGyro then bodyGyro:Destroy(); bodyGyro = nil end
@@ -8835,11 +8994,11 @@ v2:AddSlider("cframefly_speed", {
         flySpeed = value
     end
 })
-local slideBoostEnabled = false
-local slideBoostSpeed = 45
-local slideBoostConn = nil
+slideBoostEnabled = false
+slideBoostSpeed = 45
+slideBoostConn = nil
 v2:AddToggle("CHAR_SLIDE_BOOST", {
-    Text = "滑步加速",
+    Text = "滑鏟加速",
     Default = false,
     Callback = function(Value)
         slideBoostEnabled = Value
@@ -8869,7 +9028,7 @@ v2:AddToggle("CHAR_SLIDE_BOOST", {
     end
 })
 v2:AddSlider("CHAR_SLIDE_BOOST_SPEED", {
-    Text = "滑步加速速度",
+    Text = "滑鏟加速數值",
     Default = 45,
     Min = 1,
     Max = 200,
@@ -8879,10 +9038,10 @@ v2:AddSlider("CHAR_SLIDE_BOOST_SPEED", {
         slideBoostSpeed = value
     end
 })
-local characterSection = Tabs.Character:AddLeftTabbox()
-local slfMtrlTab = characterSection:AddTab("自身材質")
-local animPlayerTab = characterSection:AddTab("動畫播放")
-local SlfMtrl = {
+characterSection = Tabs.Character:AddLeftTabbox()
+slfMtrlTab = characterSection:AddTab("自身材質")
+animPlayerTab = characterSection:AddTab("動畫播放")
+SlfMtrl = {
     enabled = false,
     color1 = Color3.fromRGB(255, 255, 255),
     color2 = Color3.fromRGB(255, 255, 255),
@@ -8896,14 +9055,14 @@ local SlfMtrl = {
     conn = nil,
     cacheTick = 0,
 }
-local SlfMtrlMaterials = {
+SlfMtrlMaterials = {
     "ForceField", "Neon", "SmoothPlastic", "Glass", "Ice", "Plastic",
     "Wood", "Marble", "Granite", "Brick", "Cobblestone", "Concrete", "Slate", "Foil",
 }
-local function SlfMtrlGetCharacter()
+function SlfMtrlGetCharacter()
     return p.Character
 end
-local function SlfMtrlGetBodyParts()
+function SlfMtrlGetBodyParts()
     local char = SlfMtrlGetCharacter()
     if not char then return {} end
     local parts = {}
@@ -8914,7 +9073,7 @@ local function SlfMtrlGetBodyParts()
     end
     return parts
 end
-local function SlfMtrlRecordOriginal(part)
+function SlfMtrlRecordOriginal(part)
     if SlfMtrl.originals[part] then return end
     SlfMtrl.originals[part] = {
         Material = part.Material,
@@ -8922,7 +9081,7 @@ local function SlfMtrlRecordOriginal(part)
         Transparency = part.Transparency,
     }
 end
-local function SlfMtrlRestore()
+function SlfMtrlRestore()
     for part, data in pairs(SlfMtrl.originals) do
         if part and part.Parent then
             part.Material = data.Material
@@ -8932,19 +9091,19 @@ local function SlfMtrlRestore()
     end
     SlfMtrl.originals = {}
 end
-local function SlfMtrlRefreshCache()
+function SlfMtrlRefreshCache()
     SlfMtrl.parts = SlfMtrlGetBodyParts()
     for _, part in ipairs(SlfMtrl.parts) do
         SlfMtrlRecordOriginal(part)
     end
 end
-local function SlfMtrlBlend(t)
+function SlfMtrlBlend(t)
     if t < 0.5 then
         return SlfMtrl.color1:Lerp(SlfMtrl.color2, t * 2)
     end
     return SlfMtrl.color2:Lerp(SlfMtrl.color3, (t - 0.5) * 2)
 end
-local function SlfMtrlApply(dt)
+function SlfMtrlApply(dt)
     if not SlfMtrl.enabled then return end
     if tick() - SlfMtrl.cacheTick > 0.5 then
         SlfMtrl.cacheTick = tick()
@@ -8963,7 +9122,7 @@ local function SlfMtrlApply(dt)
         end
     end
 end
-local function SlfMtrlSetEnabled(state)
+function SlfMtrlSetEnabled(state)
     SlfMtrl.enabled = state
     if state then
         SlfMtrlRefreshCache()
@@ -9032,7 +9191,7 @@ slfMtrlTab:AddSlider("SlfMtrlTransparency", {
     end
 })
 slfMtrlTab:AddSlider("SlfMtrlPulseSpeed", {
-    Text = "脈衝速度",
+    Text = "脈衝動畫速度",
     Default = SlfMtrl.pulseSpeed,
     Min = 0.1,
     Max = 12,
@@ -9041,13 +9200,13 @@ slfMtrlTab:AddSlider("SlfMtrlPulseSpeed", {
         SlfMtrl.pulseSpeed = val
     end
 })
-local AnimPlayer = {
+AnimPlayer = {
     animationId = "",
     loop = true,
     track = nil,
     stoppedConn = nil,
 }
-local function AnimPlayerGetAnimator()
+function AnimPlayerGetAnimator()
     local char = p.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum then return nil end
@@ -9058,13 +9217,13 @@ local function AnimPlayerGetAnimator()
     end
     return animator
 end
-local function AnimPlayerNormalizeId(raw)
+function AnimPlayerNormalizeId(raw)
     local txt = tostring(raw or "")
     local numeric = txt:match("%d+")
     if not numeric then return nil end
     return "rbxassetid://" .. numeric
 end
-local function AnimPlayerStop()
+function AnimPlayerStop()
     if AnimPlayer.stoppedConn then
         AnimPlayer.stoppedConn:Disconnect()
         AnimPlayer.stoppedConn = nil
@@ -9077,15 +9236,15 @@ local function AnimPlayerStop()
         AnimPlayer.track = nil
     end
 end
-local function AnimPlayerPlay()
+function AnimPlayerPlay()
     local animId = AnimPlayerNormalizeId(AnimPlayer.animationId)
     if not animId then
-        Library:Notify("無效的動畫 ID", 2)
+        Library:Notify("invalid animation id", 2)
         return
     end
     local animator = AnimPlayerGetAnimator()
     if not animator then
-        Library:Notify("找不到角色", 2)
+        Library:Notify("humanoid not found", 2)
         return
     end
     AnimPlayerStop()
@@ -9096,7 +9255,7 @@ local function AnimPlayerPlay()
     end)
     anim:Destroy()
     if not ok or not track then
-        Library:Notify("動畫載入失敗", 2)
+        Library:Notify("failed to load animation", 2)
         return
     end
     AnimPlayer.track = track
@@ -9113,11 +9272,11 @@ local function AnimPlayerPlay()
     end)
 end
 do
-local runservice = game:GetService("RunService")
-local players = game:GetService("Players")
-local localplayer = players.LocalPlayer
-local workspace = game:GetService("Workspace")
-local settings = {
+runservice = game:GetService("RunService")
+players = game:GetService("Players")
+localplayer = players.LocalPlayer
+workspace = game:GetService("Workspace")
+settings = {
     enabled = false,
     yawtype = "none",
     pitchtype = "none",
@@ -9139,7 +9298,7 @@ local settings = {
     microstrength = 25,
     velocitybreaker = false,
 }
-local statemanager = {
+statemanager = {
     lastupdate = tick(),
     invertstate = false,
     smoothyaw = 0,
@@ -9147,19 +9306,19 @@ local statemanager = {
     smoothroll = 0,
     framecounter = 0
 }
-local utils = {
+utils = {
     getrandominrange = function(min, max)
         return min + math.random() * (max - min)
     end
 }
-local headBackwardsMotors = {}
-local headBackwardsOrigC0 = {}
-local camRemote = ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("Replication") and ReplicatedStorage.Remotes.Replication:FindFirstChild("Fighter") and ReplicatedStorage.Remotes.Replication.Fighter:FindFirstChild("UpdateCameraRotation")
-local encodeCameraRotation = function(vec2)
+headBackwardsMotors = {}
+headBackwardsOrigC0 = {}
+camRemote = ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("Replication") and ReplicatedStorage.Remotes.Replication:FindFirstChild("Fighter") and ReplicatedStorage.Remotes.Replication.Fighter:FindFirstChild("UpdateCameraRotation")
+encodeCameraRotation = function(vec2)
     if not Utility or not Utility.EncodeCameraRotation then return nil end
     return Utility:EncodeCameraRotation(vec2)
 end
-local function updateHeadBackwardsMotors()
+function updateHeadBackwardsMotors()
     headBackwardsMotors = {}
     headBackwardsOrigC0 = {}
     local character = LocalPlayer.Character
@@ -9171,7 +9330,7 @@ local function updateHeadBackwardsMotors()
         end
     end
 end
-local function applyHeadBackwards()
+function applyHeadBackwards()
     if not LocalPlayer.Character or not headBackwardsMotors["Neck"] then return end
     local neckMotor = headBackwardsMotors["Neck"]
     if neckMotor and neckMotor.Parent then
@@ -9186,14 +9345,14 @@ local function applyHeadBackwards()
         end)
     end
 end
-local function resetHeadBackwardsMotors()
+function resetHeadBackwardsMotors()
     for motor, origC0 in pairs(headBackwardsOrigC0) do
         if motor and motor.Parent then
             motor.C0 = origC0
         end
     end
 end
-local function curweap2()
+function curweap2()
     local viewModels = workspace:FindFirstChild("ViewModels")
     if not viewModels then return nil end
     local firstPerson = viewModels:FindFirstChild("FirstPerson")
@@ -9210,12 +9369,12 @@ local function curweap2()
     end
     return nil
 end
-local fighter_controller = instanceSafeRequire(game:GetService("Players").LocalPlayer.PlayerScripts.Controllers.FighterController)
-local local_fighter = fighter_controller.LocalFighter
-local underground_enabled = false
-local camera_controller = instanceSafeRequire(game:GetService("Players").LocalPlayer.PlayerScripts.Controllers.CameraController)
-local underground_oldpos
-local function getFloorBelowPosition(pos)
+fighter_controller = instanceSafeRequire(game:GetService("Players").LocalPlayer.PlayerScripts.Controllers.FighterController)
+local_fighter = fighter_controller.LocalFighter
+underground_enabled = false
+camera_controller = instanceSafeRequire(game:GetService("Players").LocalPlayer.PlayerScripts.Controllers.CameraController)
+underground_oldpos = nil
+function getFloorBelowPosition(pos)
     local rayOrigin = pos
     local rayDirection = Vector3.new(0, -500, 0)
     local raycastParams = RaycastParams.new()
@@ -9229,7 +9388,7 @@ local function getFloorBelowPosition(pos)
     end
     return nil
 end
-local old_underground_camera_controller = camera_controller.Update
+old_underground_camera_controller = camera_controller.Update
 camera_controller.Update = function(...)
     local arguments = {...}
     if underground_enabled and local_fighter and local_fighter.Entity and local_fighter.Entity.RootPart and underground_oldpos then
@@ -9259,7 +9418,7 @@ game:GetService("RunService").Heartbeat:Connect(function()
         end
     end
 end)
-local antiaim = {
+antiaim = {
     calculateyaw = function(deltatime)
         local yaw = 0
         local currenttime = tick()
@@ -9324,7 +9483,7 @@ local antiaim = {
         return roll
     end
 }
-local function updantiaim(deltatime)
+function updantiaim(deltatime)
     if not settings.enabled then return end
     if getgenv().InstanceConfigLoading then return end
     if getgenv().InstanceConfigLoading == nil then return end
@@ -9344,7 +9503,7 @@ local function updantiaim(deltatime)
     local rotationcframe = CFrame.Angles(calculatedpitch, calculatedyaw, calculatedroll)
     rootpart.CFrame = rootpart.CFrame * rotationcframe
 end
-local function flushAntiAimMovementState()
+function flushAntiAimMovementState()
     underground_oldpos = nil
     statemanager.framecounter = 0
     statemanager.smoothyaw = 0
@@ -9407,7 +9566,8 @@ end
 localplayer.CharacterAdded:Connect(function()
     task.defer(flushAntiAimMovementState)
 end)
-local antiaimbox = Tabs.Combat:AddLeftGroupbox('反自瞄')
+noirTabYield("戰鬥 · 反自瞄")
+antiaimbox = Tabs.Combat:AddLeftGroupbox('反自瞄')
 antiaimbox:AddToggle("AntiAimEnable", {
     Text = "啟用",
     Default = false,
@@ -9422,7 +9582,7 @@ antiaimbox:AddToggle("AntiAimEnable", {
 antiaimbox:AddDropdown("AntiAimYaw", {
     Values = {"none", "jitter", "spinbot", "random"},
     Default = "none",
-    Text = "偏航",
+    Text = "偏航角",
     Callback = function(value)
         settings.yawtype = value
     end
@@ -9430,7 +9590,7 @@ antiaimbox:AddDropdown("AntiAimYaw", {
 antiaimbox:AddDropdown("AntiAimPitch", {
     Values = {"none", "jitter", "spinbot", "random"},
     Default = "none",
-    Text = "音調",
+    Text = "音高",
     Callback = function(value)
         settings.pitchtype = value
     end
@@ -9455,7 +9615,7 @@ antiaimbox:AddSlider("AntiAimCustomAngle", {
     end
 })
 antiaimbox:AddSlider('speedslider', {
-    Text = '最小速度',
+    Text = 'min speed',
     Default = 10,
     Min = 1,
     Max = 50,
@@ -9466,7 +9626,7 @@ antiaimbox:AddSlider('speedslider', {
     end
 })
 antiaimbox:AddSlider('angleslider', {
-    Text = '最大速度',
+    Text = 'max speed',
     Default = 20,
     Min = 1,
     Max = 100,
@@ -9477,7 +9637,7 @@ antiaimbox:AddSlider('angleslider', {
     end
 })
 antiaimbox:AddSlider('minangleslider', {
-    Text = '最小角度',
+    Text = 'min angle',
     Default = 30,
     Min = 1,
     Max = 180,
@@ -9488,7 +9648,7 @@ antiaimbox:AddSlider('minangleslider', {
     end
 })
 antiaimbox:AddSlider('maxangleslider', {
-    Text = '最大角度',
+    Text = 'max angle',
     Default = 60,
     Min = 1,
     Max = 180,
@@ -9525,7 +9685,8 @@ getgenv().InstanceSetUnderground = function(val)
     end
 end
 runservice.Heartbeat:Connect(updantiaim)
-v3 = Tabs.Misc:AddLeftGroupbox('自動封鎖 - 排位')
+noirTabYield("雜項 · 排位")
+v3 = Tabs.Misc:AddLeftGroupbox('Auto Ban - Ranked')
 weapons = {
     "Assault Rifle",
     "Sniper",
@@ -9709,6 +9870,7 @@ game:GetService("Players").LocalPlayer.CharacterRemoving:Connect(function()
     stop()
     enabled = false
 end)
+noirTabYield("雜項 · 自動排隊")
 v4 = Tabs.Misc:AddRightGroupbox('自動排隊')
 queuemode = "1v1"
 ranked = false
@@ -9782,8 +9944,8 @@ game:GetService("Players").LocalPlayer.CharacterRemoving:Connect(function()
     queueenabled = false
 end)
 end
-local MiscUnlockGroup = Tabs.Misc:AddLeftGroupbox('解鎖')
-local unlockAllExecuted = false
+MiscUnlockGroup = Tabs.Misc:AddLeftGroupbox('Unlock')
+unlockAllExecuted = false
 MiscUnlockGroup:AddToggle("ENABLE_UNLOCK_ALL", {
     Text = "解鎖全部",
     Default = false,
@@ -9803,11 +9965,11 @@ MiscUnlockGroup:AddToggle("ENABLE_UNLOCK_ALL", {
         end
     end
 })
-local v555 = Tabs.Misc:AddRightGroupbox('其他')
+v555 = Tabs.Misc:AddRightGroupbox('Miscellaneous')
 do
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local LocalPlayer = Players.LocalPlayer
+Players = game:GetService("Players")
+RunService = game:GetService("RunService")
+LocalPlayer = Players.LocalPlayer
 _G.Features = _G.Features or {}
 _G.Features.Noclip = _G.Features.Noclip or {
     Enabled = false,
@@ -9818,7 +9980,7 @@ _G.Features.ModDetector = _G.Features.ModDetector or {
     Connection = nil,
     Checking = false
 }
-local function updnoclip()
+function updnoclip()
     if _G.Features.Noclip.Conn then
         _G.Features.Noclip.Conn:Disconnect()
         _G.Features.Noclip.Conn = nil
@@ -9858,7 +10020,7 @@ v555:AddToggle('noclip', {
     end
 })
 _G.Features.Handicaps = _G.Features.Handicaps or { Enabled = false }
-local function updHandicaps()
+function updHandicaps()
     if not _G.Features.Handicaps.Enabled then
         pcall(function()
             local ps = LocalPlayer:FindFirstChild("PlayerScripts")
@@ -9880,7 +10042,7 @@ local function updHandicaps()
     end)
 end
 v555:AddToggle('handcaps', {
-    Text = '啟用限制',
+    Text = 'enable handicaps',
     Default = _G.Features.Handicaps.Enabled,
     Callback = function(val)
         _G.Features.Handicaps.Enabled = val
@@ -9892,16 +10054,16 @@ task.defer(function()
         updHandicaps()
     end
 end)
-local trip_hrp
-local rs = game:GetService("RunService")
-local trip_conn_a, trip_conn_b
-local function gethrp()
+trip_hrp = nil
+rs = game:GetService("RunService")
+trip_conn_a, trip_conn_b = nil
+function gethrp()
     pcall(function()
         local pl = game:GetService("Players").LocalPlayer
         trip_hrp = pl and pl.Character and pl.Character:FindFirstChild("HumanoidRootPart")
     end)
 end
-local function det()
+function det()
     pcall(function()
         if not trip_hrp then return end
         for _, s in ipairs(workspace:GetChildren()) do
@@ -9916,7 +10078,7 @@ local function det()
     end)
 end
 v555:AddToggle("AntiTrip", {
-    Text = "反空間地雷",
+    Text = "反次元地雷",
     Default = false,
     Callback = function(val)
         if val then
@@ -9932,14 +10094,14 @@ v555:AddToggle("AntiTrip", {
         end
     end
 })
-local function stopmoddetector()
+function stopmoddetector()
     if _G.Features.ModDetector.Connection then
         _G.Features.ModDetector.Connection:Disconnect()
         _G.Features.ModDetector.Connection = nil
     end
     _G.Features.ModDetector.Checking = false
 end
-local function moddetector()
+function moddetector()
     if not _G.Features.ModDetector.Enabled then return end
     if _G.Features.ModDetector.Checking then return end
     if game.GameId ~= 6035872082 then return end
@@ -10010,7 +10172,7 @@ local function moddetector()
         _G.Features.ModDetector.Checking = false
     end)
 end
-local function updmoddetector()
+function updmoddetector()
     if _G.Features.ModDetector.Enabled then
         moddetector()
     else
@@ -10018,7 +10180,7 @@ local function updmoddetector()
     end
 end
 v555:AddToggle('moddetector', {
-    Text = '管理員偵測',
+    Text = 'mod detector',
     Default = _G.Features.ModDetector.Enabled,
     Callback = function(Value)
         _G.Features.ModDetector.Enabled = Value
@@ -10028,7 +10190,7 @@ v555:AddToggle('moddetector', {
 if _G.Features.ModDetector.Enabled then
     moddetector()
 end
-local hmndbreaker = {
+hmndbreaker = {
     Active = false,
     Track = nil,
     Heartbeat = nil,
@@ -10044,11 +10206,11 @@ local hmndbreaker = {
     SolarRadius = 5,
     HeadHidden = {},
 }
-local function hum2()
+function hum2()
     local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
     return char:WaitForChild("Humanoid")
 end
-local function restoreHiddenHead(char)
+function restoreHiddenHead(char)
     for part, data in pairs(hmndbreaker.HeadHidden) do
         if part and part.Parent then
             part.Transparency = data.Transparency
@@ -10063,7 +10225,7 @@ local function restoreHiddenHead(char)
     end
     hmndbreaker.HeadHidden = {}
 end
-local function hideCharacterHead(char)
+function hideCharacterHead(char)
     if not char then return end
     local head = char:FindFirstChild("Head")
     if head and not hmndbreaker.HeadHidden[head] then
@@ -10136,7 +10298,7 @@ v555:AddToggle("AntiFlashbang", {
         end
     end
 })
-local unlockAllInitialized = false
+unlockAllInitialized = false
 _G.Features = _G.Features or {}
 _G.Features.Noclip = _G.Features.Noclip or {
     Enabled = false,
@@ -10164,7 +10326,7 @@ _G.Features.WeaponWireframe = _G.Features.WeaponWireframe or {
     Enabled = false,
     Color = Color3.fromRGB(255, 255, 255),
 }
-local function updnoclip()
+function updnoclip()
     if _G.Features.Noclip.Conn then
         _G.Features.Noclip.Conn:Disconnect()
         _G.Features.Noclip.Conn = nil
@@ -10196,10 +10358,10 @@ LocalPlayer.CharacterAdded:Connect(function()
     end
 end)
 end
-local hitNotifTab = HitGroup:AddTab('擊中通知')
-local rbHitCfg = ragebot.config.hitNotifications
-local hitNotificationsToggle = hitNotifTab:AddToggle('HitNotifications', {
-    Text = '擊中通知',
+hitNotifTab = HitGroup:AddTab('Hit Notif')
+rbHitCfg = ragebot.config.hitNotifications
+hitNotificationsToggle = hitNotifTab:AddToggle('HitNotifications', {
+    Text = 'hit notifications',
     Default = false,
     Callback = function(val)
         rbHitCfg.enabled = val
@@ -10214,7 +10376,7 @@ local hitNotificationsToggle = hitNotifTab:AddToggle('HitNotifications', {
         rbHitCfg.color = val
     end
 })
-local hitNotifDepBox = hitNotifTab:AddDependencyBox()
+hitNotifDepBox = hitNotifTab:AddDependencyBox()
 hitNotifDepBox:AddSlider('HitNotifDuration', {
     Text = '持續時間',
     Default = rbHitCfg.duration,
@@ -10222,13 +10384,13 @@ hitNotifDepBox:AddSlider('HitNotifDuration', {
     Max = 8,
     Rounding = 1,
     Compact = true,
-    Suffix = '秒',
+    Suffix = 's',
     Callback = function(val)
         rbHitCfg.duration = val
     end
 })
 hitNotifDepBox:AddSlider('HitNotifTextSize', {
-    Text = '文字大小',
+    Text = 'text size',
     Default = rbHitCfg.textSize,
     Min = 10,
     Max = 24,
@@ -10239,7 +10401,7 @@ hitNotifDepBox:AddSlider('HitNotifTextSize', {
     end
 })
 hitNotifDepBox:AddSlider('HitNotifMaxVisible', {
-    Text = '畫面上限',
+    Text = 'max on screen',
     Default = rbHitCfg.maxVisible,
     Min = 1,
     Max = 25,
@@ -10249,7 +10411,7 @@ hitNotifDepBox:AddSlider('HitNotifMaxVisible', {
         rbHitCfg.maxVisible = math.clamp(val, 1, 25)
     end
 })
-local hitNotifPositionDropdown = hitNotifDepBox:AddDropdown('HitNotifPosition', {
+hitNotifPositionDropdown = hitNotifDepBox:AddDropdown('HitNotifPosition', {
     Text = '位置',
     Default = rbHitCfg.position or 'Top Left',
     Values = {
@@ -10268,9 +10430,9 @@ local hitNotifPositionDropdown = hitNotifDepBox:AddDropdown('HitNotifPosition', 
         end
     end
 })
-local hitNotifPosDepBox = hitNotifDepBox:AddDependencyBox()
+hitNotifPosDepBox = hitNotifDepBox:AddDependencyBox()
 hitNotifPosDepBox:AddSlider('HitNotifOffsetX', {
-    Text = '自訂 X',
+    Text = 'custom x',
     Default = rbHitCfg.offsetX,
     Min = 0,
     Max = 1200,
@@ -10284,7 +10446,7 @@ hitNotifPosDepBox:AddSlider('HitNotifOffsetX', {
     end
 })
 hitNotifPosDepBox:AddSlider('HitNotifOffsetY', {
-    Text = '自訂 Y',
+    Text = 'custom y',
     Default = rbHitCfg.offsetY,
     Min = 0,
     Max = 800,
@@ -10301,7 +10463,7 @@ hitNotifPosDepBox:SetupDependencies({
     { hitNotifPositionDropdown, 'Custom' },
 })
 hitNotifDepBox:AddSlider('HitNotifStackGap', {
-    Text = '堆疊間距',
+    Text = 'stack gap',
     Default = rbHitCfg.stackGap,
     Min = 2,
     Max = 24,
@@ -10311,11 +10473,11 @@ hitNotifDepBox:AddSlider('HitNotifStackGap', {
         rbHitCfg.stackGap = val
     end
 })
-local hitNotifAnimStyles = ragebot.hitNotifAnimStyles or {
+hitNotifAnimStyles = ragebot.hitNotifAnimStyles or {
     "fade", "slide left", "slide right", "slide down", "bounce", "fade bounce", "scale",
 }
 hitNotifDepBox:AddDropdown('HitNotifInAnim', {
-    Text = '進入動畫',
+    Text = 'in animation',
     Default = rbHitCfg.inAnimation,
     Values = hitNotifAnimStyles,
     Callback = function(val)
@@ -10323,7 +10485,7 @@ hitNotifDepBox:AddDropdown('HitNotifInAnim', {
     end
 })
 hitNotifDepBox:AddDropdown('HitNotifOutAnim', {
-    Text = '離開動畫',
+    Text = 'out animation',
     Default = rbHitCfg.outAnimation,
     Values = hitNotifAnimStyles,
     Callback = function(val)
@@ -10331,25 +10493,25 @@ hitNotifDepBox:AddDropdown('HitNotifOutAnim', {
     end
 })
 hitNotifDepBox:AddSlider('HitNotifInSpeed', {
-    Text = '進入速度',
+    Text = 'in speed',
     Default = rbHitCfg.animInDuration,
     Min = 0.15,
     Max = 1.5,
     Rounding = 2,
     Compact = true,
-    Suffix = '秒',
+    Suffix = 's',
     Callback = function(val)
         rbHitCfg.animInDuration = val
     end
 })
 hitNotifDepBox:AddSlider('HitNotifOutSpeed', {
-    Text = '離開速度',
+    Text = 'out speed',
     Default = rbHitCfg.animOutDuration,
     Min = 0.15,
     Max = 1.5,
     Rounding = 2,
     Compact = true,
-    Suffix = '秒',
+    Suffix = 's',
     Callback = function(val)
         rbHitCfg.animOutDuration = val
     end
@@ -10357,7 +10519,7 @@ hitNotifDepBox:AddSlider('HitNotifOutSpeed', {
 hitNotifDepBox:SetupDependencies({
     { hitNotificationsToggle, true }
 })
-local deviceBox = Tabs.Misc:AddRightGroupbox('裝置偽裝')
+deviceBox = Tabs.Misc:AddRightGroupbox('Device Spoofer')
 _G.Features.DeviceSpoof = _G.Features.DeviceSpoof or {
     Enabled = false,
     CurrentDevice = "Console",
@@ -10367,7 +10529,7 @@ _G.Features.SlideBoost = _G.Features.SlideBoost or {
     Enabled = false,
     Speed = 300
 }
-local devicecfgs = {
+devicecfgs = {
     ["Mobile"] = {
         Display = "Mobile",
         Code = "Touch"
@@ -10385,7 +10547,7 @@ local devicecfgs = {
         Code = "MouseKeyboard"
     }
 }
-local function dtcrealdevice()
+function dtcrealdevice()
     local inputType = UserInputService:GetLastInputType()
     if inputType == Enum.UserInputType.Touch then
         return "Mobile"
@@ -10397,7 +10559,7 @@ local function dtcrealdevice()
         return "PC"
     end
 end
-local function applydevice()
+function applydevice()
     if not _G.Features.DeviceSpoof.Enabled then 
         return 
     end
@@ -10434,7 +10596,7 @@ local function applydevice()
         end
     end
 end
-local function reapplydevice()
+function reapplydevice()
     if not _G.Features.DeviceSpoof.Enabled then return end
     local curtime = tick()
     if curtime - _G.Features.DeviceSpoof.LastApplied > 30 then
@@ -10452,7 +10614,7 @@ deviceBox:AddToggle('device_spoof', {
     end
 })
 deviceBox:AddDropdown('device_type', {
-    Text = '裝置',
+    Text = 'device',
     Default = _G.Features.DeviceSpoof.CurrentDevice,
     Values = {"Mobile", "Console", "VR", "PC"},
     Callback = function(Value)
@@ -10462,7 +10624,7 @@ deviceBox:AddDropdown('device_type', {
         end
     end
 })
-local slideBox = Tabs.Misc:AddRightGroupbox('滑步加速')
+slideBox = Tabs.Misc:AddRightGroupbox('滑鏟加速')
 slideBox:AddToggle('slide_boost', {
     Text = '啟用',
     Default = _G.Features.SlideBoost.Enabled,
@@ -10471,7 +10633,7 @@ slideBox:AddToggle('slide_boost', {
     end
 })
 slideBox:AddSlider('slide_speed', {
-    Text = '滑步加速',
+    Text = '滑鏟加速',
     Default = _G.Features.SlideBoost.Speed,
     Min = 50,
     Max = 1000,
@@ -10542,7 +10704,7 @@ task.spawn(function()
         reapplydevice()
     end
 end)
-local Lighting = game:GetService("Lighting")
+Lighting = game:GetService("Lighting")
 _G.LightingSettings = _G.LightingSettings or {
     Enabled = false,
     Ambient = { Enabled = false, Color = Color3.fromRGB(255, 255, 255) },
@@ -10560,7 +10722,7 @@ _G.LightingSettings = _G.LightingSettings or {
     ColorCorrection = { Enabled = false, Contrast = 0, Saturation = 0, Brightness = 0 },
     Bloom = { Enabled = false, Multiplier = 0.3, Size = 4, Threshold = 0.7 },
 }
-local function qolLightingOverrideActive(ls, key)
+function qolLightingOverrideActive(ls, key)
     if not ls or not ls.Enabled then
         return false
     end
@@ -10574,9 +10736,9 @@ _G.Features.QOL = _G.Features.QOL or {
     SmoothGameplay      = false,
     Shaders             = false,
 }
-local qolBox = Tabs.Misc:AddLeftGroupbox('體驗優化')
+qolBox = Tabs.Misc:AddLeftGroupbox('QOL')
 qolBox:AddToggle('motion_blur_enabled', {
-    Text    = '動態模糊',
+    Text    = 'motion blur',
     Default = false,
     Callback = function(Value)
         _G.Features.QOL.MotionBlur = Value
@@ -10586,7 +10748,7 @@ qolBox:AddToggle('motion_blur_enabled', {
     end
 })
 qolBox:AddSlider('motion_blur_amount', {
-    Text     = '模糊量',
+    Text     = 'blur amount',
     Default  = 8,
     Min      = 1,
     Max      = 20,
@@ -10597,7 +10759,7 @@ qolBox:AddSlider('motion_blur_amount', {
     end
 })
 qolBox:AddSlider('motion_blur_amplifier', {
-    Text     = '模糊倍率',
+    Text     = 'blur amplifier',
     Default  = 2,
     Min      = 1,
     Max      = 10,
@@ -10608,14 +10770,14 @@ qolBox:AddSlider('motion_blur_amplifier', {
     end
 })
 qolBox:AddToggle('smooth_gameplay', {
-    Text    = '流暢遊戲',
+    Text    = 'smooth gameplay',
     Default = false,
     Callback = function(Value)
         _G.Features.QOL.SmoothGameplay = Value
     end
 })
 qolBox:AddToggle('shaders_enabled', {
-    Text    = '光影',
+    Text    = 'shaders',
     Default = false,
     Callback = function(Value)
         _G.Features.QOL.Shaders = Value
@@ -10626,7 +10788,7 @@ qolBox:AddToggle('shaders_enabled', {
         end
     end
 }):AddKeyPicker('shaders_key', {
-    Text    = '光影',
+    Text    = 'Shaders',
     Default = 'None',
     NoUI    = true,
     SyncToggleState = false,
@@ -10640,12 +10802,12 @@ qolBox:AddToggle('shaders_enabled', {
         end
     end
 })
-local camera     = workspace.CurrentCamera
-local lastVector = camera.CFrame.LookVector
-local motionBlur = Instance.new("BlurEffect", camera)
+camera = workspace.CurrentCamera
+lastVector = camera.CFrame.LookVector
+motionBlur = Instance.new("BlurEffect", camera)
 motionBlur.Name  = 'QOL_MotionBlur'
 motionBlur.Size  = 0
-local runsvc2 = game:GetService("RunService")
+runsvc2 = game:GetService("RunService")
 workspace.Changed:Connect(function(property)
     if property == "CurrentCamera" then
         camera = workspace.CurrentCamera
@@ -10673,13 +10835,13 @@ runsvc2.Heartbeat:Connect(function()
     end
     lastVector = camera.CFrame.LookVector
 end)
-local TweenService = game:GetService("TweenService")
-local origlight   = {}
-local origtechnology = nil
-local shaderobjs      = {}
-local tweenIn  = TweenInfo.new(1.4, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
-local tweenOut = TweenInfo.new(0.9, Enum.EasingStyle.Sine, Enum.EasingDirection.In)
-local function savelightoriginals()
+TweenService = game:GetService("TweenService")
+origlight = {}
+origtechnology = nil
+shaderobjs = {}
+tweenIn = TweenInfo.new(1.4, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+tweenOut = TweenInfo.new(0.9, Enum.EasingStyle.Sine, Enum.EasingDirection.In)
+function savelightoriginals()
     origlight = {
         Ambient                  = Lighting.Ambient,
         OutdoorAmbient           = Lighting.OutdoorAmbient,
@@ -10877,17 +11039,17 @@ task.spawn(function()
     end)
 end)
 ;(function()
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
-local GuiService = game:GetService("GuiService")
-local HttpService = game:GetService("HttpService")
-local LocalPlayer = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
-local guiinset = GuiService:GetGuiInset()
-local getAspectStretch = getgenv().InstanceGetAspectStretch
-local worldToEspScreen = getgenv().InstanceWorldToScreenEsp or getgenv().InstanceWorldToScreen
-local espScreenAnchor = getgenv().InstanceScreenAnchor
+Players = game:GetService("Players")
+RunService = game:GetService("RunService")
+Workspace = game:GetService("Workspace")
+GuiService = game:GetService("GuiService")
+HttpService = game:GetService("HttpService")
+LocalPlayer = Players.LocalPlayer
+Camera = workspace.CurrentCamera
+guiinset = GuiService:GetGuiInset()
+getAspectStretch = getgenv().InstanceGetAspectStretch
+worldToEspScreen = getgenv().InstanceWorldToScreenEsp or getgenv().InstanceWorldToScreen
+espScreenAnchor = getgenv().InstanceScreenAnchor
 _G.Config = _G.Config or {
     Box = {
         MasterEnabled = false,
@@ -10962,16 +11124,16 @@ _G.Config = _G.Config or {
     }
 }
 _G.ESPObjects = _G.ESPObjects or {}
-local ConfigBox = _G.Config.Box
-local ESPObjects = _G.ESPObjects
-local espgui = Instance.new("ScreenGui")
+ConfigBox = _G.Config.Box
+ESPObjects = _G.ESPObjects
+espgui = Instance.new("ScreenGui")
 espgui.Name = "ESP"
 espgui.DisplayOrder = 9e9
 espgui.ResetOnSpawn = false
 espgui.IgnoreGuiInset = true
 espgui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 espgui.Parent = game.CoreGui
-local r15bones = {
+r15bones = {
     {"UpperTorso", "Head"},
     {"UpperTorso", "LowerTorso"},
     {"UpperTorso", "LeftUpperArm"},
@@ -10987,15 +11149,15 @@ local r15bones = {
     {"RightUpperLeg", "RightLowerLeg"},
     {"RightLowerLeg", "RightFoot"}
 }
-local r6bones = {
+r6bones = {
     {"Torso", "Head"},
     {"Torso", "Left Arm"},
     {"Torso", "Right Arm"},
     {"Torso", "Left Leg"},
     {"Torso", "Right Leg"}
 }
-local fonts = {}
-local fontok = pcall(function()
+fonts = {}
+fontok = pcall(function()
     local fontid = "esp_font.ttf"
     if not isfile(fontid) then
         writefile(fontid, game:HttpGet("https://github.com/i77lhm/storage/raw/refs/heads/main/fonts/smallest_pixel-7.ttf"))
@@ -11011,15 +11173,15 @@ end)
 if not fontok then
     fonts.main = Font.fromEnum(Enum.Font.Code)
 end
-local tickval = 0
-local function lerpcolor(a, b, t)
+tickval = 0
+function lerpcolor(a, b, t)
     return Color3.new(
         a.R + (b.R - a.R) * t,
         a.G + (b.G - a.G) * t,
         a.B + (b.B - a.B) * t
     )
 end
-local function ensureTextGradient(label, color1, color2)
+function ensureTextGradient(label, color1, color2)
     if not label then return end
     local grad = label:FindFirstChild("EspTextGradient")
     if not grad then
@@ -11034,7 +11196,7 @@ local function ensureTextGradient(label, color1, color2)
     })
     label.TextColor3 = Color3.fromRGB(255, 255, 255)
 end
-local function hpcolor(pct)
+function hpcolor(pct)
     local hc = ConfigBox.HealthLerpColors or {
         Color1 = Color3.fromRGB(0, 255, 0),
         Color2 = Color3.fromRGB(255, 255, 0),
@@ -11046,7 +11208,7 @@ local function hpcolor(pct)
         return lerpcolor(hc.Color3, hc.Color2, pct * 2)
     end
 end
-local function checkteammate(player)
+function checkteammate(player)
     if not player or player == LocalPlayer then return true end
     local myTeam = LocalPlayer:GetAttribute("TeamID")
     local theirTeam = player:GetAttribute("TeamID")
@@ -11055,7 +11217,7 @@ local function checkteammate(player)
     end
     return LocalPlayer.Team and player.Team and LocalPlayer.Team == player.Team
 end
-local function findBonePart(char, name)
+function findBonePart(char, name)
     local part = char:FindFirstChild(name)
     if part and part:IsA("BasePart") then return part end
     local aliases = {
@@ -11071,7 +11233,7 @@ local function findBonePart(char, name)
     end
     return nil
 end
-local function espknock(player)
+function espknock(player)
     local char = player.Character
     if not char then return false end
     local bodyEffects = char:FindFirstChild("BodyEffects")
@@ -11081,7 +11243,7 @@ local function espknock(player)
     end
     return false
 end
-local function dist2(player)
+function dist2(player)
     local char = player.Character
     local myChar = LocalPlayer.Character
     if char and myChar then
@@ -11093,10 +11255,10 @@ local function dist2(player)
     end
     return math.huge
 end
-local function playerweap(player)
+function playerweap(player)
     return getEspPlayerWeapon(player)
 end
-local function makelabel(parent)
+function makelabel(parent)
     local label = Instance.new("TextLabel")
     label.Parent = parent
     label.Size = UDim2.new(0, 200, 0, 20)
@@ -11111,7 +11273,7 @@ local function makelabel(parent)
     label.TextYAlignment = Enum.TextYAlignment.Top
     return label
 end
-local function CreateCham(char)
+function CreateCham(char)
     local highlight = Instance.new("Highlight")
     highlight.Name = "ESPHighlight"
     highlight.Adornee = char
@@ -11123,7 +11285,7 @@ local function CreateCham(char)
     highlight.Parent = char
     return highlight
 end
-local function CreateBox(player)
+function CreateBox(player)
     if ESPObjects[player] then return end
     local box = {}
     box.box = {}
@@ -11207,7 +11369,7 @@ local function CreateBox(player)
     box.Tracer.Thickness = _G.Config.Tracers.Thickness or 1
     ESPObjects[player] = box
 end
-local function RemoveBox(player)
+function RemoveBox(player)
     if ESPObjects[player] then
         local box = ESPObjects[player]
         if box.box then
@@ -11244,7 +11406,7 @@ local function RemoveBox(player)
         ESPObjects[player] = nil
     end
 end
-local function hideesp(player)
+function hideesp(player)
     if not ESPObjects[player] then return end
     local box = ESPObjects[player]
     if box.box then
@@ -11278,7 +11440,7 @@ local function hideesp(player)
         box.Cham.Enabled = false
     end
 end
-local function updatecham(player, box, char)
+function updatecham(player, box, char)
     if not _G.Config.Chams.Enable then
         if box.Cham then
             box.Cham.Enabled = false
@@ -11296,7 +11458,7 @@ local function updatecham(player, box, char)
         box.Cham.OutlineTransparency = math.clamp(_G.Config.Chams.Transparency, 0, 1)
     end
 end
-local function drawskeleton(player, box, char, hum, size, position)
+function drawskeleton(player, box, char, hum, size, position)
     if not _G.Config.Skeleton.Enable then
         for _, line in pairs(box.skeleton.lines) do line.Visible = false end
         for _, outline in pairs(box.skeleton.outlines) do outline.Visible = false end
@@ -11345,7 +11507,7 @@ local function drawskeleton(player, box, char, hum, size, position)
         end
     end
 end
-local function drawhealthbar(player, box, hum, size, position, dt)
+function drawhealthbar(player, box, hum, size, position, dt)
     if not (ConfigBox.Healthbar and ConfigBox.Healthbar.Enable) then
         box.bars.hp_outline.Visible = false
         for _, line in pairs(box.bars.hp_bars) do line.Visible = false end
@@ -11388,7 +11550,7 @@ local function drawhealthbar(player, box, hum, size, position, dt)
         end
     end
 end
-local function drawbox(player, box, size, position)
+function drawbox(player, box, size, position)
     if not (ConfigBox.MasterEnabled and ConfigBox.Enable) then
         box.box.square.Visible = false
         box.box.outline.Visible = false
@@ -11419,7 +11581,7 @@ local function drawbox(player, box, size, position)
     box.box.inline.Thickness = 1
     box.box.inline.Filled = false
 end
-local function drawfill(player, box, size, position)
+function drawfill(player, box, size, position)
     local cfg = _G.Config.Filled
     if not cfg.Enable then
         box.filled.Visible = false
@@ -11439,7 +11601,7 @@ local function drawfill(player, box, size, position)
         box.filled_gradient.Rotation = cfg.Rotation
     end
 end
-local function drawglow(player, box, size, position)
+function drawglow(player, box, size, position)
     local cfg = _G.Config.Glow
     if not cfg.Enable or not (ConfigBox.MasterEnabled and ConfigBox.Enable) then
         box.glow.Visible = false
@@ -11456,7 +11618,7 @@ local function drawglow(player, box, size, position)
     })
     box.glow_gradient.Rotation = 0
 end
-local function drawtext(player, box, size, position, distance)
+function drawtext(player, box, size, position, distance)
     local basey = position.Y - guiinset.Y
     if _G.Config.TextESP and _G.Config.TextESP.Names then
         box.text.name.Visible = true
@@ -11489,7 +11651,7 @@ local function drawtext(player, box, size, position, distance)
         box.text.studs.Visible = false
     end
 end
-local function drawtracers(player, box, root)
+function drawtracers(player, box, root)
     if not (_G.Config.Tracers and _G.Config.Tracers.Enable) then
         box.Tracer.Visible = false
         return
@@ -11507,7 +11669,7 @@ local function drawtracers(player, box, root)
         box.Tracer.Visible = false
     end
 end
-local function getHitboxBounds(char)
+function getHitboxBounds(char)
     local cam = workspace.CurrentCamera
     if not cam or not char then
         return nil, nil
@@ -11545,7 +11707,7 @@ local function getHitboxBounds(char)
     end
     return Vector2.new(math.max(maxX - minX, 4), math.max(maxY - minY, 8)), Vector2.new(minX, minY)
 end
-local function updateesp(player, dt)
+function updateesp(player, dt)
     if not player or not ESPObjects[player] then return end
     if not ConfigBox.MasterEnabled then
         hideesp(player)
@@ -11616,9 +11778,9 @@ local function updateesp(player, dt)
         box.Cham.Enabled = false
     end
 end
-local ESP_RENDER_BIND = "InstanceESPUpdate"
-local _espMasterWasOn = false
-local function stepEspUpdate(dt)
+ESP_RENDER_BIND = "InstanceESPUpdate"
+_espMasterWasOn = false
+function stepEspUpdate(dt)
     dt = dt or (1 / (_G.Config.ESP and _G.Config.ESP.TargetHz or 240))
     local cam = workspace.CurrentCamera
     if cam then
@@ -11641,7 +11803,7 @@ local function stepEspUpdate(dt)
         end
     end
 end
-local espBindOk = pcall(function()
+espBindOk = pcall(function()
     RunService:UnbindFromRenderStep(ESP_RENDER_BIND)
     RunService:BindToRenderStep(ESP_RENDER_BIND, Enum.RenderPriority.Camera.Value + 1, stepEspUpdate)
 end)
@@ -11659,7 +11821,8 @@ Players.PlayerAdded:Connect(function(player)
     end
 end)
 Players.PlayerRemoving:Connect(RemoveBox)
-local v67 = Tabs.Visuals:AddLeftGroupbox("透視")
+noirTabYield("視覺 · 透視")
+v67 = Tabs.Visuals:AddLeftGroupbox("透視")
 v67:AddToggle('box_enabled', {
     Text = '啟用',
     Default = ConfigBox.MasterEnabled or false,
@@ -11667,22 +11830,22 @@ v67:AddToggle('box_enabled', {
         ConfigBox.MasterEnabled = Value
     end
 })
-local BoxDepBox = v67:AddDependencyBox()
+BoxDepBox = v67:AddDependencyBox()
 BoxDepBox:AddToggle('box_enabled2', {
-    Text = '方框',
+    Text = 'boxes',
     Default = ConfigBox.Enable or false,
     Callback = function(Value)
         ConfigBox.Enable = Value
     end
 }):AddColorPicker('box_outline_color', {
-    Title = '方框顏色 1',
+    Title = 'box color 1',
     Default = ConfigBox.OutlineColor or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
         ConfigBox.OutlineColor = Value
     end
 }):AddColorPicker('box_outline_color2', {
-    Title = '方框顏色 2',
+    Title = 'box color 2',
     Default = ConfigBox.OutlineColor2 or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
@@ -11690,20 +11853,20 @@ BoxDepBox:AddToggle('box_enabled2', {
     end
 })
 BoxDepBox:AddToggle('box_filled', {
-    Text = '方框填充',
+    Text = 'box fill',
     Default = _G.Config.Filled.Enable or false,
     Callback = function(Value)
         _G.Config.Filled.Enable = Value
     end
 }):AddColorPicker('box_filled_color_start', {
-    Title = '填充起始色',
+    Title = 'fill color start',
     Default = _G.Config.Filled.ColorStart or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
         _G.Config.Filled.ColorStart = Value
     end
 }):AddColorPicker('box_filled_color_end', {
-    Title = '填充結束色',
+    Title = 'fill color end',
     Default = _G.Config.Filled.ColorEnd or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
@@ -11718,20 +11881,20 @@ BoxDepBox:AddToggle('box_filled_animated', {
     end
 })
 BoxDepBox:AddToggle('box_glow', {
-    Text = '方框光暈',
+    Text = 'box glow',
     Default = _G.Config.Glow.Enable or false,
     Callback = function(Value)
         _G.Config.Glow.Enable = Value
     end
 }):AddColorPicker('box_glow_color_start', {
-    Title = '光暈起始色',
+    Title = 'glow color start',
     Default = _G.Config.Glow.ColorStart or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
         _G.Config.Glow.ColorStart = Value
     end
 }):AddColorPicker('box_glow_color_end', {
-    Title = '光暈結束色',
+    Title = 'glow color end',
     Default = _G.Config.Glow.ColorEnd or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
@@ -11739,7 +11902,7 @@ BoxDepBox:AddToggle('box_glow', {
     end
 })
 BoxDepBox:AddToggle('healthbar', {
-    Text = '血條',
+    Text = 'healthbar',
     Default = (ConfigBox.Healthbar and ConfigBox.Healthbar.Enable) or false,
     Callback = function(Value)
         if not ConfigBox.Healthbar then
@@ -11749,7 +11912,7 @@ BoxDepBox:AddToggle('healthbar', {
     end
 }):AddColorPicker('ColorPicker121212', {
     Default = (ConfigBox.HealthLerpColors and ConfigBox.HealthLerpColors.Color1) or Color3.fromRGB(255, 255, 255),
-    Title = '高血量',
+    Title = 'high health',
     Transparency = 0,
     Callback = function(Value)
         if not ConfigBox.HealthLerpColors then
@@ -11763,7 +11926,7 @@ BoxDepBox:AddToggle('healthbar', {
     end
 }):AddColorPicker('ColorPicker21', {
     Default = (ConfigBox.HealthLerpColors and ConfigBox.HealthLerpColors.Color2) or Color3.fromRGB(255, 255, 255),
-    Title = '中血量',
+    Title = 'mid health',
     Transparency = 0,
     Callback = function(Value)
         if not ConfigBox.HealthLerpColors then
@@ -11777,7 +11940,7 @@ BoxDepBox:AddToggle('healthbar', {
     end
 }):AddColorPicker('ColorPicker45', {
     Default = (ConfigBox.HealthLerpColors and ConfigBox.HealthLerpColors.Color3) or Color3.fromRGB(255, 255, 255),
-    Title = '低血量',
+    Title = 'low health',
     Transparency = 0,
     Callback = function(Value)
         if not ConfigBox.HealthLerpColors then
@@ -11791,20 +11954,20 @@ BoxDepBox:AddToggle('healthbar', {
     end
 })
 v67:AddToggle('textesp', {
-    Text = '名稱',
+    Text = 'names',
     Default = _G.Config.TextESP.Names or false,
     Callback = function(Value)
         _G.Config.TextESP.Names = Value
     end
 }):AddColorPicker('name_color', {
-    Title = '名稱顏色 1',
+    Title = 'name color 1',
     Default = _G.Config.TextESP.NameColor or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
         _G.Config.TextESP.NameColor = Value
     end
 }):AddColorPicker('name_color2', {
-    Title = '名稱顏色 2',
+    Title = 'name color 2',
     Default = _G.Config.TextESP.NameColor2 or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
@@ -11818,14 +11981,14 @@ v67:AddToggle('textesp_distance', {
         _G.Config.TextESP.Distance = Value
     end
 }):AddColorPicker('distance_color', {
-    Title = '距離顏色 1',
+    Title = 'distance color 1',
     Default = _G.Config.TextESP.DistanceColor or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
         _G.Config.TextESP.DistanceColor = Value
     end
 }):AddColorPicker('distance_color2', {
-    Title = '距離顏色 2',
+    Title = 'distance color 2',
     Default = _G.Config.TextESP.DistanceColor2 or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
@@ -11833,20 +11996,20 @@ v67:AddToggle('textesp_distance', {
     end
 })
 v67:AddToggle('textesp_tools', {
-    Text = '武器',
+    Text = 'tools',
     Default = _G.Config.TextESP.Tools or false,
     Callback = function(Value)
         _G.Config.TextESP.Tools = Value
     end
 }):AddColorPicker('tool_color', {
-    Title = '武器顏色 1',
+    Title = 'tool color 1',
     Default = _G.Config.TextESP.ToolColor or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
         _G.Config.TextESP.ToolColor = Value
     end
 }):AddColorPicker('tool_color2', {
-    Title = '武器顏色 2',
+    Title = 'tool color 2',
     Default = _G.Config.TextESP.ToolColor2 or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
@@ -11854,20 +12017,20 @@ v67:AddToggle('textesp_tools', {
     end
 })
 v67:AddToggle('skeleton', {
-    Text = '骨骼',
+    Text = '骨架',
     Default = _G.Config.Skeleton.Enable or false,
     Callback = function(Value)
         _G.Config.Skeleton.Enable = Value
     end
 }):AddColorPicker('skeleton_color', {
-    Title = '骨骼顏色 1',
+    Title = 'skeleton color 1',
     Default = _G.Config.Skeleton.Color or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
         _G.Config.Skeleton.Color = Value
     end
 }):AddColorPicker('skeleton_color2', {
-    Title = '骨骼顏色 2',
+    Title = 'skeleton color 2',
     Default = _G.Config.Skeleton.Color2 or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
@@ -11875,20 +12038,20 @@ v67:AddToggle('skeleton', {
     end
 })
 v67:AddToggle('tracers', {
-    Text = '射線',
+    Text = '軌跡',
     Default = _G.Config.Tracers.Enable or false,
     Callback = function(Value)
         _G.Config.Tracers.Enable = Value
     end
 }):AddColorPicker('tracers_color', {
-    Title = '射線顏色 1',
+    Title = 'tracer color 1',
     Default = _G.Config.Tracers.Color or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
         _G.Config.Tracers.Color = Value
     end
 }):AddColorPicker('tracers_color2', {
-    Title = '射線顏色 2',
+    Title = 'tracer color 2',
     Default = _G.Config.Tracers.Color2 or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
@@ -11902,14 +12065,14 @@ v67:AddToggle('chams', {
         _G.Config.Chams.Enable = Value
     end
 }):AddColorPicker('chams_color', {
-    Title = '上色顏色 1',
+    Title = 'chams color 1',
     Default = _G.Config.Chams.Color or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
         _G.Config.Chams.Color = Value
     end
 }):AddColorPicker('chams_color2', {
-    Title = '上色顏色 2',
+    Title = 'chams color 2',
     Default = _G.Config.Chams.Color2 or Color3.fromRGB(255, 255, 255),
     Transparency = false,
     Callback = function(Value)
@@ -11950,7 +12113,7 @@ v67:AddSlider('box_filled_speed', {
     end
 })
 v67:AddSlider('box_glow_transparency', {
-    Text = '光暈透明度',
+    Text = 'glow transparency',
     Default = _G.Config.Glow.Transparency or 0.80,
     Min = 0,
     Max = 1,
@@ -11961,7 +12124,7 @@ v67:AddSlider('box_glow_transparency', {
     end
 })
 v67:AddSlider('box_glow_rotation', {
-    Text = '光暈旋轉',
+    Text = 'glow rotation',
     Default = _G.Config.Glow.Rotation or 0,
     Min = 0,
     Max = 360,
@@ -11972,7 +12135,7 @@ v67:AddSlider('box_glow_rotation', {
     end
 })
 v67:AddSlider('textesp_namesize', {
-    Text = '名稱大小',
+    Text = 'name size',
     Default = _G.Config.TextESP.NameSize or 8,
     Min = 8,
     Max = 16,
@@ -11983,7 +12146,7 @@ v67:AddSlider('textesp_namesize', {
     end
 })
 v67:AddSlider('textesp_distancesize', {
-    Text = '距離大小',
+    Text = 'distance size',
     Default = _G.Config.TextESP.DistanceSize or 8,
     Min = 8,
     Max = 14,
@@ -11994,7 +12157,7 @@ v67:AddSlider('textesp_distancesize', {
     end
 })
 v67:AddSlider('textesp_toolssize', {
-    Text = '武器大小',
+    Text = 'tools size',
     Default = _G.Config.TextESP.ToolsSize or 8,
     Min = 8,
     Max = 14,
@@ -12005,7 +12168,7 @@ v67:AddSlider('textesp_toolssize', {
     end
 })
 v67:AddSlider('skeleton_thickness', {
-    Text = '骨骼粗細',
+    Text = 'skeleton thickness',
     Default = _G.Config.Skeleton.Thickness or 1,
     Min = 0.5,
     Max = 5,
@@ -12016,7 +12179,7 @@ v67:AddSlider('skeleton_thickness', {
     end
 })
 v67:AddSlider('tracers_thickness', {
-    Text = '射線粗細',
+    Text = '軌跡粗細',
     Default = _G.Config.Tracers.Thickness or 1,
     Min = 0.5,
     Max = 5,
@@ -12027,7 +12190,7 @@ v67:AddSlider('tracers_thickness', {
     end
 })
 v67:AddSlider('chams_transparency', {
-    Text = '上色透明度',
+    Text = 'chams transparency',
     Default = _G.Config.Chams.Transparency or 0,
     Min = 0,
     Max = 1,
@@ -12039,16 +12202,16 @@ v67:AddSlider('chams_transparency', {
 })
 end)()
 ;(function()
-local worldToEspScreen = getgenv().InstanceWorldToScreenEsp or getgenv().InstanceWorldToScreen
-local utilfonts = {}
-local utilfontok = pcall(function()
+worldToEspScreen = getgenv().InstanceWorldToScreenEsp or getgenv().InstanceWorldToScreen
+utilfonts = {}
+utilfontok = pcall(function()
     local fontid = "util_font.ttf"
     if not isfile(fontid) then
         writefile(fontid, game:HttpGet("https://github.com/i77lhm/storage/raw/refs/heads/main/fonts/smallest_pixel-7.ttf"))
     end
     utilfonts.path = fontid
 end)
-local utilconfig = {
+utilconfig = {
     enable = false,
     color = Color3.fromRGB(255, 255, 255),
     color2 = Color3.fromRGB(255, 255, 255),
@@ -12056,15 +12219,15 @@ local utilconfig = {
     distance = false,
     images = false,
 }
-local UTIL_IMG_SIZE = 36
-local UTIL_NAME_GAP = 14
-local UTIL_DIST_GAP = 6
-local replicated_storage = game:GetService("ReplicatedStorage")
-local item_library
+UTIL_IMG_SIZE = 36
+UTIL_NAME_GAP = 14
+UTIL_DIST_GAP = 6
+replicated_storage = game:GetService("ReplicatedStorage")
+item_library = nil
 pcall(function()
     item_library = require(replicated_storage.Modules.ItemLibrary)
 end)
-local utilimagename = {
+utilimagename = {
     Grenade = "Grenade",
     SubspaceTripmineHitbox = "Substapce Tripmine",
     Flashbang = "Flashbang",
@@ -12073,8 +12236,8 @@ local utilimagename = {
     Molotov = "Molotov",
     ["Smoke Grenade"] = "Smoke Grenade",
 }
-local utilimagecache = {}
-local utilimagefallback = {
+utilimagecache = {}
+utilimagefallback = {
     Grenade = "rbxassetid://6603835352",
     Flashbang = "rbxassetid://243660364",
     Satchel = "rbxassetid://446111271",
@@ -12083,7 +12246,7 @@ local utilimagefallback = {
     ["Smoke Grenade"] = "rbxassetid://241650108",
     ["Subspace Tripmine"] = "rbxassetid://120777973",
 }
-local function normUtilImageId(id)
+function normUtilImageId(id)
     if not id or id == "" then return "" end
     id = tostring(id)
     if tonumber(id) then
@@ -12091,7 +12254,7 @@ local function normUtilImageId(id)
     end
     return id
 end
-local function resolveUtilImage(modelName)
+function resolveUtilImage(modelName)
     if utilimagecache[modelName] ~= nil then
         return utilimagecache[modelName]
     end
@@ -12123,7 +12286,7 @@ local function resolveUtilImage(modelName)
     utilimagecache[modelName] = imageId
     return imageId
 end
-local utilmap = {
+utilmap = {
     ["grenade"]           = "Grenade",
     ["subspace tripmine"] = "SubspaceTripmineHitbox",
     ["flashbang"]         = "Flashbang",
@@ -12132,11 +12295,11 @@ local utilmap = {
     ["molotov"]           = "Molotov",
     ["smoke grenade"]     = "Smoke Grenade"
 }
-local utildisplay = {}
+utildisplay = {}
 for label, realname in pairs(utilmap) do
     utildisplay[realname] = label
 end
-local function utilHasSelection()
+function utilHasSelection()
     for label in pairs(utilmap) do
         if utilconfig.selected[label] then
             return true
@@ -12144,7 +12307,7 @@ local function utilHasSelection()
     end
     return false
 end
-local function isselected(realname)
+function isselected(realname)
     if not utilHasSelection() then
         for _, rname in pairs(utilmap) do
             if rname == realname then
@@ -12160,14 +12323,14 @@ local function isselected(realname)
     end
     return false
 end
-local function trackUtilDrawingText(obj)
+function trackUtilDrawingText(obj)
     if getgenv().InstanceTrackDrawingText then
         return getgenv().InstanceTrackDrawingText(obj)
     end
     return obj
 end
-local utilespobjects = {}
-local function makedrawtext(text, color)
+utilespobjects = {}
+function makedrawtext(text, color)
     if not Drawing or not Drawing.new then return nil end
     local ok, t = pcall(function()
         local raw = Drawing.new("Text")
@@ -12184,7 +12347,7 @@ local function makedrawtext(text, color)
     t.Font = getgenv().InstanceHudDrawFont or 2
     return t
 end
-local function makedrawimage(imageId)
+function makedrawimage(imageId)
     local img = Instance.new("ImageLabel")
     img.BackgroundTransparency = 1
     img.BorderSizePixel = 0
@@ -12196,7 +12359,7 @@ local function makedrawimage(imageId)
     img.Parent = espgui
     return img
 end
-local function getUtilTrackTarget(obj)
+function getUtilTrackTarget(obj)
     if not obj then return nil, nil end
     if obj:IsA("Model") then
         local root = obj.PrimaryPart or obj:FindFirstChild("Hitbox") or obj:FindFirstChildWhichIsA("BasePart")
@@ -12208,13 +12371,13 @@ local function getUtilTrackTarget(obj)
     end
     return nil, nil
 end
-local function utilMatchesFilter(obj)
+function utilMatchesFilter(obj)
     local model, root = getUtilTrackTarget(obj)
     if not model or not root then return false end
     local realname = model:IsA("Model") and model.Name or obj.Name
     return isselected(realname)
 end
-local function removeespobjsfor(model)
+function removeespobjsfor(model)
     if utilespobjects[model] then
         for _, d in ipairs(utilespobjects[model].drawings) do
             pcall(function() d:Remove() end)
@@ -12234,12 +12397,12 @@ local function removeespobjsfor(model)
         utilespobjects[model] = nil
     end
 end
-local function clearutilesp()
+function clearutilesp()
     for model, _ in pairs(utilespobjects) do
         removeespobjsfor(model)
     end
 end
-local function addutilesp(obj)
+function addutilesp(obj)
     local model, rootpart = getUtilTrackTarget(obj)
     if not model or not rootpart then return end
     if utilespobjects[model] then return end
@@ -12320,7 +12483,7 @@ local function addutilesp(obj)
         end
     end)
 end
-local function refreshutilesp()
+function refreshutilesp()
     clearutilesp()
     if not utilconfig.enable then return end
     for _, obj in ipairs(workspace:GetDescendants()) do
@@ -12329,7 +12492,7 @@ local function refreshutilesp()
         end
     end
 end
-local v68 = Tabs.Visuals:AddLeftGroupbox("實用")
+v68 = Tabs.Visuals:AddLeftGroupbox("utility")
 v68:AddToggle('utilenable', {
     Text = '啟用',
     Default = utilconfig.enable,
@@ -12338,7 +12501,7 @@ v68:AddToggle('utilenable', {
         refreshutilesp()
     end
 }):AddColorPicker('utilcolor', {
-    Title = '文字顏色 1',
+    Title = 'text color 1',
     Default = utilconfig.color,
     Transparency = false,
     Callback = function(value)
@@ -12350,7 +12513,7 @@ v68:AddToggle('utilenable', {
         end
     end
 }):AddColorPicker('utilcolor2', {
-    Title = '文字顏色 2',
+    Title = 'text color 2',
     Default = utilconfig.color2 or utilconfig.color,
     Transparency = false,
     Callback = function(value)
@@ -12358,7 +12521,7 @@ v68:AddToggle('utilenable', {
     end
 })
 v68:AddDropdown('utilitems', {
-    Text = '實用功能',
+    Text = 'utilities',
     Values = {
         "grenade",
         "subspace tripmine",
@@ -12383,7 +12546,7 @@ v68:AddToggle('utildistance', {
     end
 })
 v68:AddToggle('utilimages', {
-    Text = '圖片',
+    Text = 'images',
     Default = utilconfig.images,
     Callback = function(value)
         utilconfig.images = value
@@ -12418,13 +12581,13 @@ _G.LightingSettings = _G.LightingSettings or {
     ColorCorrection = { Enabled = false, Contrast = 0, Saturation = 0, Brightness = 0 },
     Bloom = { Enabled = false, Multiplier = 0.3, Threshold = 0.6 },
 }
-local Lighting = game:GetService("Lighting")
-local origvalues = {}
-local updateconn = nil
-local extraColorCorrection = nil
-local bloomOrigCache = {}
-local bloomTracked = {}
-local function trackBloomEffect(bloom)
+Lighting = game:GetService("Lighting")
+origvalues = {}
+updateconn = nil
+extraColorCorrection = nil
+bloomOrigCache = {}
+bloomTracked = {}
+function trackBloomEffect(bloom)
     if not bloom or not bloom:IsA("BloomEffect") or bloom.Name == "InstanceExtraBloom" then
         return
     end
@@ -12447,7 +12610,7 @@ local function trackBloomEffect(bloom)
         end
     end)
 end
-local function applyBloomModifier()
+function applyBloomModifier()
     local bloomCfg = _G.LightingSettings and _G.LightingSettings.Bloom
     if not bloomCfg then
         return
@@ -12487,7 +12650,7 @@ local function applyBloomModifier()
         end
     end
 end
-local function restoreBloomOriginals()
+function restoreBloomOriginals()
     for bloom, base in pairs(bloomOrigCache) do
         if bloom and bloom.Parent then
             bloom.Intensity = base.Intensity
@@ -12501,7 +12664,7 @@ local function restoreBloomOriginals()
         legacyExtra:Destroy()
     end
 end
-local function storeorigvalues()
+function storeorigvalues()
     origvalues.Ambient = Lighting.Ambient
     origvalues.OutdoorAmbient = Lighting.OutdoorAmbient
     origvalues.GlobalShadows = Lighting.GlobalShadows
@@ -12517,17 +12680,17 @@ local function storeorigvalues()
     origvalues.EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale
 end
 storeorigvalues()
-local function shadersActive()
+function shadersActive()
     return _G.Features and _G.Features.QOL and _G.Features.QOL.Shaders
 end
-local function blendColor(base, tint, factor)
+function blendColor(base, tint, factor)
     return Color3.new(
         base.R + (tint.R - base.R) * factor,
         base.G + (tint.G - base.G) * factor,
         base.B + (tint.B - base.B) * factor
     )
 end
-local function ensureExtraEffects()
+function ensureExtraEffects()
     local ccCfg = _G.LightingSettings.ColorCorrection
     if ccCfg and ccCfg.Enabled then
         if not extraColorCorrection or not extraColorCorrection.Parent then
@@ -12544,7 +12707,7 @@ local function ensureExtraEffects()
     end
     applyBloomModifier()
 end
-local function restoreBloomOriginals()
+function restoreBloomOriginals()
     for bloom, base in pairs(bloomOrigCache) do
         if bloom.Parent then
             bloom.Intensity = base.Intensity
@@ -12558,13 +12721,13 @@ local function restoreBloomOriginals()
         legacyExtra:Destroy()
     end
 end
-local function clearExtraEffects()
+function clearExtraEffects()
     if extraColorCorrection then
         extraColorCorrection.Enabled = false
     end
     restoreBloomOriginals()
 end
-local function lightupdater()
+function lightupdater()
     if updateconn then
         updateconn:Disconnect()
         updateconn = nil
@@ -12639,7 +12802,7 @@ local function lightupdater()
         end
     end)
 end
-local function stoplightupdater()
+function stoplightupdater()
     if updateconn then
         updateconn:Disconnect()
         updateconn = nil
@@ -12676,7 +12839,8 @@ local function stoplightupdater()
     end
     ensureExtraEffects()
 end
-local lightbox = Tabs.Visuals:AddRightGroupbox('光照')
+noirTabYield("視覺 · 燈光")
+lightbox = Tabs.Visuals:AddRightGroupbox('燈光')
 lightbox:AddToggle('lighting_master', {
     Text = '啟用',
     Default = _G.LightingSettings.Enabled,
@@ -12689,8 +12853,8 @@ lightbox:AddToggle('lighting_master', {
         end
     end
 })
-local ambientToggle = lightbox:AddToggle('lighting_ambient', {
-    Text = '自訂環境光',
+ambientToggle = lightbox:AddToggle('lighting_ambient', {
+    Text = 'custom ambient',
     Default = _G.LightingSettings.Ambient.Enabled,
     Callback = function(v)
         _G.LightingSettings.Ambient.Enabled = v
@@ -12698,13 +12862,13 @@ local ambientToggle = lightbox:AddToggle('lighting_ambient', {
 })
 ambientToggle:AddColorPicker('lighting_ambient_color', {
     Default = _G.LightingSettings.Ambient.Color,
-    Title = '環境光顏色',
+    Title = 'ambient color',
     Callback = function(c)
         _G.LightingSettings.Ambient.Color = c
     end
 })
-local outdoorToggle = lightbox:AddToggle('lighting_outdoorambient', {
-    Text = '自訂戶外環境光',
+outdoorToggle = lightbox:AddToggle('lighting_outdoorambient', {
+    Text = 'custom outdoor ambient',
     Default = _G.LightingSettings.OutdoorAmbient.Enabled,
     Callback = function(v)
         _G.LightingSettings.OutdoorAmbient.Enabled = v
@@ -12712,13 +12876,13 @@ local outdoorToggle = lightbox:AddToggle('lighting_outdoorambient', {
 })
 outdoorToggle:AddColorPicker('lighting_outdoorambient_color', {
     Default = _G.LightingSettings.OutdoorAmbient.Color,
-    Title = '戶外環境光顏色',
+    Title = 'outdoor ambient color',
     Callback = function(c)
         _G.LightingSettings.OutdoorAmbient.Color = c
     end
 })
-local sunColorToggle = lightbox:AddToggle('lighting_suncolor', {
-    Text = '自訂太陽光',
+sunColorToggle = lightbox:AddToggle('lighting_suncolor', {
+    Text = 'custom sun color',
     Default = _G.LightingSettings.SunColor.Enabled,
     Callback = function(v)
         _G.LightingSettings.SunColor.Enabled = v
@@ -12726,27 +12890,27 @@ local sunColorToggle = lightbox:AddToggle('lighting_suncolor', {
 })
 sunColorToggle:AddColorPicker('lighting_suncolor_color', {
     Default = _G.LightingSettings.SunColor.Color,
-    Title = '太陽顏色',
+    Title = 'sun color',
     Callback = function(c)
         _G.LightingSettings.SunColor.Color = c
     end
 })
 lightbox:AddToggle('lighting_globalshadows', {
-    Text = '全域陰影',
+    Text = 'global shadows',
     Default = _G.LightingSettings.GlobalShadows.Enabled,
     Callback = function(v)
         _G.LightingSettings.GlobalShadows.Enabled = v
     end
 })
 lightbox:AddToggle('lighting_shadowsoftness', {
-    Text = '自訂陰影柔和',
+    Text = 'custom shadow softness',
     Default = _G.LightingSettings.ShadowSoftness.Enabled,
     Callback = function(v)
         _G.LightingSettings.ShadowSoftness.Enabled = v
     end
 })
-local topShiftToggle = lightbox:AddToggle('lighting_colorshifttop', {
-    Text = '上方色偏',
+topShiftToggle = lightbox:AddToggle('lighting_colorshifttop', {
+    Text = 'color shift top',
     Default = _G.LightingSettings.ColorShiftTop.Enabled,
     Callback = function(v)
         _G.LightingSettings.ColorShiftTop.Enabled = v
@@ -12754,13 +12918,13 @@ local topShiftToggle = lightbox:AddToggle('lighting_colorshifttop', {
 })
 topShiftToggle:AddColorPicker('lighting_colorshifttop_color', {
     Default = _G.LightingSettings.ColorShiftTop.Color,
-    Title = '上方顏色',
+    Title = 'top color',
     Callback = function(c)
         _G.LightingSettings.ColorShiftTop.Color = c
     end
 })
-local bottomShiftToggle = lightbox:AddToggle('lighting_colorshiftbottom', {
-    Text = '下方色偏',
+bottomShiftToggle = lightbox:AddToggle('lighting_colorshiftbottom', {
+    Text = 'color shift bottom',
     Default = _G.LightingSettings.ColorShiftBottom.Enabled,
     Callback = function(v)
         _G.LightingSettings.ColorShiftBottom.Enabled = v
@@ -12768,27 +12932,27 @@ local bottomShiftToggle = lightbox:AddToggle('lighting_colorshiftbottom', {
 })
 bottomShiftToggle:AddColorPicker('lighting_colorshiftbottom_color', {
     Default = _G.LightingSettings.ColorShiftBottom.Color,
-    Title = '下方顏色',
+    Title = 'bottom color',
     Callback = function(c)
         _G.LightingSettings.ColorShiftBottom.Color = c
     end
 })
 lightbox:AddToggle('lighting_clocktime', {
-    Text = '自訂時間',
+    Text = 'custom time',
     Default = _G.LightingSettings.ClockTime.Enabled,
     Callback = function(v)
         _G.LightingSettings.ClockTime.Enabled = v
     end
 })
 lightbox:AddToggle('lighting_latitude', {
-    Text = '自訂緯度',
+    Text = 'custom latitude',
     Default = _G.LightingSettings.GeographicLatitude.Enabled,
     Callback = function(v)
         _G.LightingSettings.GeographicLatitude.Enabled = v
     end
 })
-local fogToggle = lightbox:AddToggle('lighting_fog', {
-    Text = '自訂霧氣',
+fogToggle = lightbox:AddToggle('lighting_fog', {
+    Text = 'custom fog',
     Default = _G.LightingSettings.Fog.Enabled,
     Callback = function(v)
         _G.LightingSettings.Fog.Enabled = v
@@ -12796,27 +12960,27 @@ local fogToggle = lightbox:AddToggle('lighting_fog', {
 })
 fogToggle:AddColorPicker('lighting_fog_color', {
     Default = _G.LightingSettings.Fog.Color,
-    Title = '霧氣顏色',
+    Title = 'fog color',
     Callback = function(c)
         _G.LightingSettings.Fog.Color = c
     end
 })
 lightbox:AddToggle('lighting_diffuse', {
-    Text = '自訂漫射',
+    Text = 'custom diffuse scale',
     Default = _G.LightingSettings.EnvironmentDiffuseScale.Enabled,
     Callback = function(v)
         _G.LightingSettings.EnvironmentDiffuseScale.Enabled = v
     end
 })
 lightbox:AddToggle('lighting_specular', {
-    Text = '自訂高光',
+    Text = 'custom specular scale',
     Default = _G.LightingSettings.EnvironmentSpecularScale.Enabled,
     Callback = function(v)
         _G.LightingSettings.EnvironmentSpecularScale.Enabled = v
     end
 })
 lightbox:AddSlider('lighting_shadowsoftness_value', {
-    Text = '陰影柔和',
+    Text = 'shadow softness',
     Min = 0,
     Max = 1,
     Default = 0.2,
@@ -12827,7 +12991,7 @@ lightbox:AddSlider('lighting_shadowsoftness_value', {
     end
 })
 lightbox:AddSlider('lighting_clocktime_value', {
-    Text = '小時',
+    Text = 'hour',
     Min = 0,
     Max = 24,
     Default = 12,
@@ -12838,7 +13002,7 @@ lightbox:AddSlider('lighting_clocktime_value', {
     end
 })
 lightbox:AddSlider('lighting_latitude_value', {
-    Text = '地理緯度',
+    Text = 'geographic latitude',
     Min = -90,
     Max = 90,
     Default = 41.8,
@@ -12849,7 +13013,7 @@ lightbox:AddSlider('lighting_latitude_value', {
     end
 })
 lightbox:AddSlider('lighting_fogstart', {
-    Text = '霧氣起點',
+    Text = 'fog start',
     Min = 0,
     Max = 1000,
     Default = 0,
@@ -12860,7 +13024,7 @@ lightbox:AddSlider('lighting_fogstart', {
     end
 })
 lightbox:AddSlider('lighting_fogend', {
-    Text = '霧氣終點',
+    Text = 'fog end',
     Min = 0,
     Max = 100000,
     Default = 100,
@@ -12871,7 +13035,7 @@ lightbox:AddSlider('lighting_fogend', {
     end
 })
 lightbox:AddSlider('lighting_diffuse_value', {
-    Text = '漫射強度',
+    Text = 'diffuse scale',
     Min = 0,
     Max = 2,
     Default = 1,
@@ -12882,7 +13046,7 @@ lightbox:AddSlider('lighting_diffuse_value', {
     end
 })
 lightbox:AddSlider('lighting_specular_value', {
-    Text = '高光強度',
+    Text = 'specular scale',
     Min = 0,
     Max = 2,
     Default = 1,
@@ -12892,9 +13056,9 @@ lightbox:AddSlider('lighting_specular_value', {
         _G.LightingSettings.EnvironmentSpecularScale.Value = v
     end
 })
-local fxTabbox = Tabs.Visuals:AddRightTabbox()
-local colorTab = fxTabbox:AddTab('顏色')
-local bloomTab = fxTabbox:AddTab('光暈')
+fxTabbox = Tabs.Visuals:AddRightTabbox()
+colorTab = fxTabbox:AddTab('顏色')
+bloomTab = fxTabbox:AddTab('bloom')
 colorTab:AddToggle('lighting_color_correction', {
     Text = '啟用',
     Default = _G.LightingSettings.ColorCorrection.Enabled,
@@ -12904,7 +13068,7 @@ colorTab:AddToggle('lighting_color_correction', {
     end
 })
 colorTab:AddSlider('lighting_cc_contrast', {
-    Text = '對比',
+    Text = 'contrast',
     Min = -10,
     Max = 10,
     Default = _G.LightingSettings.ColorCorrection.Contrast,
@@ -12918,7 +13082,7 @@ colorTab:AddSlider('lighting_cc_contrast', {
     end
 })
 colorTab:AddSlider('lighting_cc_saturation', {
-    Text = '飽和',
+    Text = 'saturation',
     Min = -10,
     Max = 10,
     Default = _G.LightingSettings.ColorCorrection.Saturation,
@@ -12957,7 +13121,7 @@ bloomTab:AddToggle('lighting_bloom_modifier', {
     end
 })
 bloomTab:AddSlider('lighting_bloom_multiplier', {
-    Text = '自發光強度',
+    Text = 'emissive intensity',
     Min = 0,
     Max = 1.5,
     Default = _G.LightingSettings.Bloom.Multiplier,
@@ -12974,7 +13138,7 @@ bloomTab:AddSlider('lighting_bloom_multiplier', {
     end
 })
 bloomTab:AddSlider('lighting_bloom_size', {
-    Text = '光暈大小',
+    Text = 'glow size',
     Min = 2,
     Max = 8,
     Default = 4,
@@ -12991,7 +13155,7 @@ bloomTab:AddSlider('lighting_bloom_size', {
     end
 })
 bloomTab:AddSlider('lighting_bloom_threshold', {
-    Text = '亮度閾值',
+    Text = 'brightness threshold',
     Min = 0.5,
     Max = 1,
     Default = 0.7,
@@ -13029,8 +13193,8 @@ getgenv().crosshair = {
     width = 1.5,
     length = 10,
     radius = 11,
-    crosshair_color = Color3.fromRGB(0, 200, 255),
-    color1 = Color3.fromRGB(0, 200, 255),
+    crosshair_color = Color3.fromRGB(235, 235, 235),
+    color1 = Color3.fromRGB(235, 235, 235),
     color2 = Color3.fromRGB(0, 153, 255),
     color3 = Color3.fromRGB(0, 107, 255),
     gradient_rotation = 0,
@@ -13048,12 +13212,12 @@ getgenv().crosshair = {
     show_watermark = true,
     show_lines = true,
 }
-local Run = game:GetService("RunService")
-local UIS = game:GetService("UserInputService")
-local Tween = game:GetService("TweenService")
-local Cam = workspace.CurrentCamera
-local LocalPlayer = game:GetService("Players").LocalPlayer
-local function gradcolor(position, rotation, color1, color2, color3)
+Run = game:GetService("RunService")
+UIS = game:GetService("UserInputService")
+Tween = game:GetService("TweenService")
+Cam = workspace.CurrentCamera
+LocalPlayer = game:GetService("Players").LocalPlayer
+function gradcolor(position, rotation, color1, color2, color3)
     local rad = math.rad(rotation)
     local adjustedPos = (position * math.cos(rad) + (1 - position) * math.sin(rad)) % 1
     if adjustedPos < 0.5 then
@@ -13072,8 +13236,8 @@ local function gradcolor(position, rotation, color1, color2, color3)
         )
     end
 end
-local WATERMARK_TEXT = "ufuara"
-local textChars = {}
+WATERMARK_TEXT = "Lunara"
+textChars = {}
 for i = 1, #WATERMARK_TEXT do
     local char = getgenv().InstanceTrackDrawingText(Drawing.new("Text"))
     char.Size = 13
@@ -13083,31 +13247,31 @@ for i = 1, #WATERMARK_TEXT do
     char.Color = Color3.new(1, 1, 1)
     textChars[i] = char
 end
-local watermarkProbe = Drawing.new("Text")
+watermarkProbe = Drawing.new("Text")
 watermarkProbe.Size = 13
 watermarkProbe.Font = 2
 watermarkProbe.Text = WATERMARK_TEXT
 watermarkProbe.Visible = false
-local ammoLabel = getgenv().InstanceTrackDrawingText(Drawing.new("Text"))
+ammoLabel = getgenv().InstanceTrackDrawingText(Drawing.new("Text"))
 ammoLabel.Size = 13
 ammoLabel.Font = 2
 ammoLabel.Outline = true
 ammoLabel.Color = Color3.new(1, 1, 1)
 ammoLabel.Visible = false
-local prevAmmoText = ""
-local prevAmmoWidth = 0
-local totalChars = #WATERMARK_TEXT
-local lines = {}
+prevAmmoText = ""
+prevAmmoWidth = 0
+totalChars = #WATERMARK_TEXT
+lines = {}
 for i = 1, 8 do
     lines[i] = Drawing.new("Line")
 end
-local last = 0
-local angles = {0, 90, 180, 270}
-local function solve(a, r)
+last = 0
+angles = {0, 90, 180, 270}
+function solve(a, r)
     local rad = math.rad(a)
     return Vector2.new(math.sin(rad) * r, math.cos(rad) * r)
 end
-local function muzzlepos()
+function muzzlepos()
     local viewModels = workspace:FindFirstChild("ViewModels")
     if not viewModels then return nil end
     local firstPerson = viewModels:FindFirstChild("FirstPerson")
@@ -13132,8 +13296,8 @@ local function muzzlepos()
     end
     return nil
 end
-local ammoUiCache = { frame = nil, reserve = nil, ammo = nil, rescanAt = 0 }
-local function getammo(t)
+ammoUiCache = { frame = nil, reserve = nil, ammo = nil, rescanAt = 0 }
+function getammo(t)
     if ammoUiCache.frame and ammoUiCache.frame.Parent and ammoUiCache.frame.Visible then
         local reserve = tonumber(ammoUiCache.reserve.Text:match("%d+")) or 0
         local ammo = tonumber(ammoUiCache.ammo.Text:match("%d+")) or 0
@@ -13269,7 +13433,8 @@ Run.PostSimulation:Connect(function()
         for i = 1, 8 do lines[i].Visible = false end
     end
 end)
-local vcrosshair = Tabs.Visuals:AddRightGroupbox("準星")
+noirTabYield("視覺 · 準心")
+vcrosshair = Tabs.Visuals:AddRightGroupbox("準心")
 vcrosshair:AddToggle('crosshaireeee',{
     Text = '啟用',
     Default = false,
@@ -13278,31 +13443,31 @@ vcrosshair:AddToggle('crosshaireeee',{
     end
 }):AddColorPicker('CrosshairColor', {
     Default = getgenv().crosshair.crosshair_color,
-    Title = '準星顏色',
+    Title = 'Crosshair Color',
     Callback = function(Value)
         getgenv().crosshair.crosshair_color = Value
     end
 }):AddColorPicker('GradientColor1', {
     Default = getgenv().crosshair.color1,
-    Title = '文字顏色 1',
+    Title = 'Text Color 1',
     Callback = function(Value)
         getgenv().crosshair.color1 = Value
     end
 }):AddColorPicker('GradientColor2', {
     Default = getgenv().crosshair.color2,
-    Title = '文字顏色 2',
+    Title = 'Text Color 2',
     Callback = function(Value)
         getgenv().crosshair.color2 = Value
     end
 }):AddColorPicker('GradientColor3', {
     Default = getgenv().crosshair.color3,
-    Title = '文字顏色 3',
+    Title = 'Text Color 3',
     Callback = function(Value)
         getgenv().crosshair.color3 = Value
     end
 })
 vcrosshair:AddToggle('showlines', {
-    Text = '準星線',
+    Text = 'crosshair lines',
     Default = getgenv().crosshair.show_lines,
     Callback = function(Value)
         getgenv().crosshair.show_lines = Value
@@ -13345,7 +13510,7 @@ vcrosshair:AddSlider('GradientRotation', {
     end
 })
 vcrosshair:AddDropdown('crosshairmode', {
-    Text = '準星模式',
+    Text = 'crosshair mode',
     Default = 1,
     Values = {'static', 'follow muzzle'},
     Callback = function(Value)
@@ -13354,13 +13519,13 @@ vcrosshair:AddDropdown('crosshairmode', {
 })
 end)();
 (function()
-local Lighting = game:GetService("Lighting")
-local SoundService = game:GetService("SoundService")
-local RunService = game:GetService("RunService")
-local Players = game:GetService("Players")
-local atmotabbox = Tabs.World:AddRightTabbox()
-local atmotab = atmotabbox:AddTab('大氣')
-local ambienceTab   = atmotabbox:AddTab('環境音')
+Lighting = game:GetService("Lighting")
+SoundService = game:GetService("SoundService")
+RunService = game:GetService("RunService")
+Players = game:GetService("Players")
+atmotabbox = Tabs.World:AddRightTabbox()
+atmotab = atmotabbox:AddTab('atmosphere')
+ambienceTab = atmotabbox:AddTab('ambience')
 _G.LightingSettings.Atmosphere = _G.LightingSettings.Atmosphere or {
     Enabled = false,
     Density = 12,
@@ -13373,9 +13538,9 @@ _G.LightingSettings.Atmosphere = _G.LightingSettings.Atmosphere or {
     SelectedSound = "None",
     SoundVolume = 0.6
 }
-local origatmo = nil
-local curambientsound = nil
-local ambientSounds = {
+origatmo = nil
+curambientsound = nil
+ambientSounds = {
     ["None"] = nil,
     ["Rain"] = 132717551555191,
     ["Night"] = 125710682931536,
@@ -13385,7 +13550,7 @@ local ambientSounds = {
     ["Night Crickets"] = 9112764040,
     ["Snow Storm"] = 551546110,
 }
-local function storeorigatmo()
+function storeorigatmo()
     local existing = Lighting:FindFirstChildOfClass("Atmosphere")
     if existing then
         origatmo = {
@@ -13399,14 +13564,14 @@ local function storeorigatmo()
     end
 end
 storeorigatmo()
-local function clearcustomatmo()
+function clearcustomatmo()
     for _, v in pairs(Lighting:GetChildren()) do
         if v:IsA("Atmosphere") and v.Name == "CustomAtmosphere" then
             v:Destroy()
         end
     end
 end
-local function applycustomatmo()
+function applycustomatmo()
     clearcustomatmo()
     if not _G.LightingSettings.Atmosphere.Enabled then return end
     local atm = Instance.new("Atmosphere")
@@ -13419,7 +13584,7 @@ local function applycustomatmo()
     atm.Decay = _G.LightingSettings.Atmosphere.Decay
     atm.Parent = Lighting
 end
-local function playambientsound()
+function playambientsound()
     if curambientsound then
         curambientsound:Stop()
         curambientsound:Destroy()
@@ -13437,7 +13602,7 @@ local function playambientsound()
     curambientsound.Parent = SoundService
     curambientsound:Play()
 end
-local function maintainatmo()
+function maintainatmo()
     if _G.LightingSettings.Atmosphere.Enabled then
         if not Lighting:FindFirstChild("CustomAtmosphere") then
             applycustomatmo()
@@ -13459,21 +13624,21 @@ atmotab:AddToggle('atmosphere_master', {
     end
 }):AddColorPicker('atmosphere_color', {
     Default = _G.LightingSettings.Atmosphere.Color,
-    Title = '大氣顏色',
+    Title = 'atmosphere color',
     Callback = function(c)
         _G.LightingSettings.Atmosphere.Color = c
         applycustomatmo()
     end
 }):AddColorPicker('atmosphere_decay', {
     Default = _G.LightingSettings.Atmosphere.Decay,
-    Title = '衰減顏色',
+    Title = 'decay color',
     Callback = function(c)
         _G.LightingSettings.Atmosphere.Decay = c
         applycustomatmo()
     end
 })
 atmotab:AddSlider('atmosphere_density', {
-    Text = '密度',
+    Text = 'density: ',
     Min = 0,
     Max = 1,
     Default = _G.LightingSettings.Atmosphere.Density,
@@ -13485,7 +13650,7 @@ atmotab:AddSlider('atmosphere_density', {
     end
 })
 atmotab:AddSlider('atmosphere_haze', {
-    Text = '霾',
+    Text = 'haze: ',
     Min = 0,
     Max = 5,
     Default = _G.LightingSettings.Atmosphere.Haze,
@@ -13497,7 +13662,7 @@ atmotab:AddSlider('atmosphere_haze', {
     end
 })
 atmotab:AddSlider('atmosphere_glare', {
-    Text = '眩光',
+    Text = 'glare: ',
     Min = 0,
     Max = 5,
     Default = _G.LightingSettings.Atmosphere.Glare,
@@ -13509,7 +13674,7 @@ atmotab:AddSlider('atmosphere_glare', {
     end
 })
 atmotab:AddSlider('atmosphere_offset', {
-    Text = '偏移',
+    Text = 'offset: ',
     Min = 0,
     Max = 1,
     Default = _G.LightingSettings.Atmosphere.Offset,
@@ -13529,7 +13694,7 @@ ambienceTab:AddToggle('atmosphere_sound_toggle', {
     end
 })
 ambienceTab:AddDropdown('atmosphere_ambient_sound', {
-    Text = '環境音',
+    Text = 'ambient sound',
     Values = {"None", "Rain", "Night", "Birds Chirping", "Jungle Birds", "Campfire Crackling", "Night Crickets", "Snow Storm"},
     Default = _G.LightingSettings.Atmosphere.SelectedSound,
     Multi = false,
@@ -13552,24 +13717,25 @@ ambienceTab:AddSlider('atmosphere_sound_volume', {
         end
     end
 })
-local killSoundsTab = Tabs.World:AddRightGroupbox('擊殺音效')
-local ksCfg = _G.Features.KillSounds
-local ksLocalPlayer = game:GetService("Players").LocalPlayer
-local KILL_SOUND_FOLDER = "KillSounds"
-local KILL_SOUND_DIR = KILL_SOUND_FOLDER .. "/sounds"
-local KILL_SOUND_NAMES = { "sound 1", "sound 2", "sound 3" }
-local KILL_SOUND_BY_NAME = {
+noirTabYield("世界 · 音效")
+killSoundsTab = Tabs.World:AddRightGroupbox('擊殺音效')
+ksCfg = _G.Features.KillSounds
+ksLocalPlayer = game:GetService("Players").LocalPlayer
+KILL_SOUND_FOLDER = "KillSounds"
+KILL_SOUND_DIR = KILL_SOUND_FOLDER .. "/sounds"
+KILL_SOUND_NAMES = { "sound 1", "sound 2", "sound 3" }
+KILL_SOUND_BY_NAME = {
     ["sound 1"] = "kill_1.mp3",
     ["sound 2"] = "kill_2.mp3",
     ["sound 3"] = "kill_3.mp3",
 }
-local KILL_SOUND_URLS = {
+KILL_SOUND_URLS = {
     ["kill_1.mp3"] = "https://files.catbox.moe/ub7f65.mp3",
     ["kill_2.mp3"] = "https://files.catbox.moe/gdixkv.mp3",
     ["kill_3.mp3"] = "https://files.catbox.moe/68n74h.mp3",
 }
-local killSoundLastAt = {}
-local function downloadKillSounds()
+killSoundLastAt = {}
+function downloadKillSounds()
     if not (isfolder and makefolder and writefile and isfile and type(game.HttpGet) == "function") then
         return
     end
@@ -13593,7 +13759,7 @@ local function downloadKillSounds()
     end
 end
 task.spawn(downloadKillSounds)
-local function shouldCreditKill(plr)
+function shouldCreditKill(plr)
     if not plr or plr == ksLocalPlayer then
         return false
     end
@@ -13620,7 +13786,7 @@ local function shouldCreditKill(plr)
     end
     return false
 end
-local function playKillSound()
+function playKillSound()
     if not ksCfg.Enabled then
         return
     end
@@ -13675,14 +13841,14 @@ getgenv().InstanceTryKillSound = function(plr, lastHp, newHp)
     killSoundLastAt[plr] = now
     playKillSound()
 end
-local killSoundsToggle = killSoundsTab:AddToggle('KillSoundsEnabled', {
+killSoundsToggle = killSoundsTab:AddToggle('KillSoundsEnabled', {
     Text = '啟用',
     Default = ksCfg.Enabled,
     Callback = function(val)
         ksCfg.Enabled = val
     end,
 })
-local killSoundsDep = killSoundsTab:AddDependencyBox()
+killSoundsDep = killSoundsTab:AddDependencyBox()
 killSoundsDep:SetupDependencies({
     { killSoundsToggle, true },
 })
@@ -13706,7 +13872,7 @@ killSoundsDep:AddSlider('KillSoundVolume', {
     end,
 })
 killSoundsDep:AddSlider('KillSoundPitch', {
-    Text = '音調',
+    Text = '音高',
     Default = ksCfg.Pitch or 100,
     Min = 50,
     Max = 200,
@@ -13718,11 +13884,11 @@ killSoundsDep:AddSlider('KillSoundPitch', {
 })
 end)();
 (function()
-local Lighting = game:GetService("Lighting")
-local RunService = game:GetService("RunService")
-local skyboxTabbox = Tabs.World:AddLeftTabbox()
-local skyTab      = skyboxTabbox:AddTab('天空盒')
-local aspectTab   = skyboxTabbox:AddTab('畫面比例')
+Lighting = game:GetService("Lighting")
+RunService = game:GetService("RunService")
+skyboxTabbox = Tabs.World:AddLeftTabbox()
+skyTab = skyboxTabbox:AddTab('skybox')
+aspectTab = skyboxTabbox:AddTab('aspect ratio')
 _G.SkyboxSettings = _G.SkyboxSettings or {
     Enabled = false,
     CurrentSkybox = "Default",
@@ -13737,7 +13903,7 @@ _G.SkyboxSettings = _G.SkyboxSettings or {
     DeleteDefaultSkybox = false,
     DisabledElements = {},
 }
-local Skyboxes = {
+Skyboxes = {
     Default = { SkyboxBk = "rbxassetid://91458024", SkyboxDn = "rbxassetid://91457980", SkyboxFt = "rbxassetid://91458024", SkyboxLf = "rbxassetid://91458024", SkyboxRt = "rbxassetid://91458024", SkyboxUp = "rbxassetid://91458002" },
     Neptune = { SkyboxBk = "rbxassetid://218955819", SkyboxDn = "rbxassetid://218953419", SkyboxFt = "rbxassetid://218954524", SkyboxLf = "rbxassetid://218958493", SkyboxRt = "rbxassetid://218957134", SkyboxUp = "rbxassetid://218950090" },
     ["Among Us"] = { SkyboxBk = "rbxassetid://5752463190", SkyboxDn = "rbxassetid://5752463190", SkyboxFt = "rbxassetid://5752463190", SkyboxLf = "rbxassetid://5752463190", SkyboxRt = "rbxassetid://5752463190", SkyboxUp = "rbxassetid://5752463190" },
@@ -13763,19 +13929,19 @@ local Skyboxes = {
     ["winter mountain"] = { SkyboxBk = "rbxassetid://402229526", SkyboxDn = "rbxassetid://402229596", SkyboxFt = "rbxassetid://402229293", SkyboxLf = "rbxassetid://402229368", SkyboxRt = "rbxassetid://402229417", SkyboxUp = "rbxassetid://402229564" },
     stormy = { SkyboxBk = "rbxassetid://255027929", SkyboxDn = "rbxassetid://255027967", SkyboxFt = "rbxassetid://255027923", SkyboxLf = "rbxassetid://255027938", SkyboxRt = "rbxassetid://255027946", SkyboxUp = "rbxassetid://255027960" },
 }
-local skyboxconn = nil
-local deleteskyboxconn = nil
-local customSky = nil
-local origsky = nil
-local storedorigsky = nil
-local function storeorigsky()
+skyboxconn = nil
+deleteskyboxconn = nil
+customSky = nil
+origsky = nil
+storedorigsky = nil
+function storeorigsky()
     origsky = Lighting:FindFirstChildOfClass("Sky")
     if origsky then
         storedorigsky = origsky:Clone()
     end
 end
 storeorigsky()
-local function ormakeskybox()
+function ormakeskybox()
     if not customSky then
         customSky = Instance.new("Sky")
         customSky.Name = "CustomSkybox"
@@ -13783,13 +13949,13 @@ local function ormakeskybox()
     end
     return customSky
 end
-local function removecustomsky()
+function removecustomsky()
     if customSky then
         customSky:Destroy()
         customSky = nil
     end
 end
-local function skyboxupdater()
+function skyboxupdater()
     if skyboxconn then skyboxconn:Disconnect() end
     skyboxconn = RunService.RenderStepped:Connect(function()
         if not _G.SkyboxSettings.Enabled then
@@ -13814,7 +13980,7 @@ local function skyboxupdater()
         end
     end)
 end
-local function stopSkyboxUpdater()
+function stopSkyboxUpdater()
     if skyboxconn then
         skyboxconn:Disconnect()
         skyboxconn = nil
@@ -13833,13 +13999,13 @@ skyTab:AddToggle('skybox_master', {
         end
     end
 })
-local skyboxList = {}
+skyboxList = {}
 for name, _ in pairs(Skyboxes) do
     table.insert(skyboxList, name)
 end
 table.sort(skyboxList)
 skyTab:AddDropdown('skybox_selection', {
-    Text = '天空盒',
+    Text = 'skybox',
     Default = _G.SkyboxSettings.CurrentSkybox,
     Values = skyboxList,
     Callback = function(v)
@@ -13847,7 +14013,7 @@ skyTab:AddDropdown('skybox_selection', {
     end
 })
 skyTab:AddDropdown('disable_elements', {
-    Text = '停用元素',
+    Text = 'disable elements',
     Values = {"Sun", "Moon", "Stars"},
     Default = _G.SkyboxSettings.DisabledElements,
     Multi = true,
@@ -13860,19 +14026,19 @@ _G.AspectRatioSettings = _G.AspectRatioSettings or {
     X = 13,
     Y = 10
 }
-local Camera = workspace.CurrentCamera
-local aspectratioconn = nil
-local function calcratio()
+Camera = workspace.CurrentCamera
+aspectratioconn = nil
+function calcratio()
     return _G.AspectRatioSettings.X / _G.AspectRatioSettings.Y
 end
-local ASPECT_RATIO_BIND = "InstanceAspectRatio"
-local function updateaspectratio()
+ASPECT_RATIO_BIND = "InstanceAspectRatio"
+function updateaspectratio()
     if not _G.AspectRatioSettings.Enabled or not Camera then return end
     local ratio = calcratio()
     local cf = Camera.CFrame
     Camera.CFrame = CFrame.fromMatrix(cf.Position, cf.RightVector, cf.UpVector * ratio, -cf.LookVector)
 end
-local function aspectratioupdater()
+function aspectratioupdater()
     if aspectratioconn then
         if typeof(aspectratioconn) == "RBXScriptConnection" then
             aspectratioconn:Disconnect()
@@ -13889,7 +14055,7 @@ local function aspectratioupdater()
         aspectratioconn = RunService.RenderStepped:Connect(updateaspectratio)
     end
 end
-local function stopaspectratio()
+function stopaspectratio()
     if aspectratioconn then
         if typeof(aspectratioconn) == "RBXScriptConnection" then
             aspectratioconn:Disconnect()
@@ -13913,7 +14079,7 @@ aspectTab:AddToggle('aspect_ratio_master', {
     end
 })
 aspectTab:AddSlider('aspect_ratio_x', {
-    Text = 'X 比例',
+    Text = 'X ratio',
     Default = _G.AspectRatioSettings.X,
     Min = 1,
     Max = 13,
@@ -13924,7 +14090,7 @@ aspectTab:AddSlider('aspect_ratio_x', {
     end
 })
 aspectTab:AddSlider('aspect_ratio_y', {
-    Text = 'Y 比例',
+    Text = 'Y ratio',
     Default = _G.AspectRatioSettings.Y,
     Min = 10,
     Max = 32,
@@ -13943,9 +14109,9 @@ end
 getgenv().InstanceStopSkyboxUpdater = stopSkyboxUpdater
 end)();
 (function()
-local RunService = game:GetService("RunService")
-local workspace = game:GetService("Workspace")
-local weathercfgs = {
+RunService = game:GetService("RunService")
+workspace = game:GetService("Workspace")
+weathercfgs = {
     rain = {
         enabled = false,
         color = Color3.fromRGB(255, 255, 255),
@@ -14045,12 +14211,12 @@ local weathercfgs = {
         lifetime_min = 4, lifetime_max = 4,
     },
 }
-local weatherparts = {}
-local weatherparticles = {}
-local activeWeatherCount = 0  
-local cam = workspace.CurrentCamera
-local heightoffset = Vector3.new(0, 20, 0)
-local function applyparticle(p, cfg)
+weatherparts = {}
+weatherparticles = {}
+activeWeatherCount = 0  
+cam = workspace.CurrentCamera
+heightoffset = Vector3.new(0, 20, 0)
+function applyparticle(p, cfg)
     p.EmissionDirection = Enum.NormalId.Bottom
     p.LockedToPart = cfg.locked
     p.Orientation = cfg.orientation
@@ -14086,7 +14252,7 @@ local function applyparticle(p, cfg)
     }
     p.Color = ColorSequence.new(cfg.color)
 end
-local function build(key)
+function build(key)
     local cfg = weathercfgs[key]
     if weatherparts[key] then
         weatherparts[key]:Destroy()
@@ -14110,7 +14276,7 @@ local function build(key)
     weatherparticles[key] = p
     activeWeatherCount = activeWeatherCount + 1
 end
-local function destroy(key)
+function destroy(key)
     if weatherparts[key] then
         weatherparts[key]:Destroy()
         weatherparts[key] = nil
@@ -14118,12 +14284,12 @@ local function destroy(key)
         activeWeatherCount = activeWeatherCount - 1
     end
 end
-local function refresh(key)
+function refresh(key)
     if weatherparticles[key] then
         applyparticle(weatherparticles[key], weathercfgs[key])
     end
 end
-local function refreshActive()
+function refreshActive()
     for key in next, weatherparticles do
         applyparticle(weatherparticles[key], weathercfgs[key])
     end
@@ -14136,7 +14302,7 @@ RunService.PostSimulation:Connect(function()
         part.CFrame = cf
     end
 end)
-local sharedCfg = {
+sharedCfg = {
     color = Color3.fromRGB(255, 255, 255),
     rate = 100,
     speed_min = 40,
@@ -14151,7 +14317,7 @@ local sharedCfg = {
     glowScale = 0,
     sizeScale = 1,
 }
-local function pushSharedToKey(key)
+function pushSharedToKey(key)
     local cfg = weathercfgs[key]
     cfg.color             = sharedCfg.color
     cfg.rate              = sharedCfg.rate
@@ -14167,8 +14333,8 @@ local function pushSharedToKey(key)
     cfg.glowScale         = sharedCfg.glowScale
     cfg.sizeScale         = sharedCfg.sizeScale
 end
-local weatherBox = Tabs.World:AddLeftGroupbox('天氣')
-local weatherEnabled = false
+weatherBox = Tabs.World:AddLeftGroupbox('weather')
+weatherEnabled = false
 weatherBox:AddToggle('weather_master_enable', {
     Text = '啟用',
     Default = false,
@@ -14191,7 +14357,7 @@ weatherBox:AddToggle('weather_master_enable', {
         end
     end
 })
-local keyMap = {
+keyMap = {
     ['rain']       = 'rain',
     ['snow']       = 'snow',
     ['light rain'] = 'lightrain',
@@ -14199,11 +14365,11 @@ local keyMap = {
     ['hearts']     = 'hearts',
 }
 weatherBox:AddDropdown('weather_effects', {
-    Text = '效果',
+    Text = 'effects',
     Values = { 'rain', 'snow', 'light rain', 'stars', 'hearts' },
     Default = {},
     Multi = true,
-    Tooltip = '選擇要啟用的天氣效果',
+    Tooltip = 'select which weather effects to enable',
     Callback = function(selected)
         for displayName, cfgKey in next, keyMap do
             local active = selected[displayName] == true
@@ -14219,7 +14385,7 @@ weatherBox:AddDropdown('weather_effects', {
     end
 })
 weatherBox:AddSlider('weather_rate', {
-    Text = '速率',
+    Text = 'rate',
     Default = sharedCfg.rate,
     Min = 0,
     Max = 100,
@@ -14235,7 +14401,7 @@ weatherBox:AddSlider('weather_rate', {
     end
 })
 weatherBox:AddSlider('weather_speed_min', {
-    Text = '最小速度',
+    Text = 'speed min',
     Default = sharedCfg.speed_min,
     Min = 0,
     Max = 200,
@@ -14248,7 +14414,7 @@ weatherBox:AddSlider('weather_speed_min', {
     end
 })
 weatherBox:AddSlider('weather_speed_max', {
-    Text = '最大速度',
+    Text = 'speed max',
     Default = sharedCfg.speed_max,
     Min = 0,
     Max = 200,
@@ -14261,7 +14427,7 @@ weatherBox:AddSlider('weather_speed_max', {
     end
 })
 weatherBox:AddSlider('weather_size_min', {
-    Text = '最小尺寸',
+    Text = 'size min',
     Default = sharedCfg.size_min,
     Min = 0.1,
     Max = 50,
@@ -14274,7 +14440,7 @@ weatherBox:AddSlider('weather_size_min', {
     end
 })
 weatherBox:AddSlider('weather_size_max', {
-    Text = '最大尺寸',
+    Text = 'size max',
     Default = sharedCfg.size_max,
     Min = 0.1,
     Max = 50,
@@ -14287,7 +14453,7 @@ weatherBox:AddSlider('weather_size_max', {
     end
 })
 weatherBox:AddSlider('weather_opacity_min', {
-    Text = '最小不透明度',
+    Text = 'opacity min',
     Default = math.floor((1 - sharedCfg.transparency_min) * 100),
     Min = 0,
     Max = 100,
@@ -14301,7 +14467,7 @@ weatherBox:AddSlider('weather_opacity_min', {
     end
 })
 weatherBox:AddSlider('weather_opacity_max', {
-    Text = '最大不透明度',
+    Text = 'opacity max',
     Default = math.floor((1 - sharedCfg.transparency_max) * 100),
     Min = 0,
     Max = 100,
@@ -14315,7 +14481,7 @@ weatherBox:AddSlider('weather_opacity_max', {
     end
 })
 weatherBox:AddSlider('weather_spread', {
-    Text = '擴散',
+    Text = 'spread',
     Default = 0,
     Min = 0,
     Max = 180,
@@ -14343,7 +14509,7 @@ weatherBox:AddSlider('weather_brightness', {
     end
 })
 weatherBox:AddSlider('weather_emission', {
-    Text = '發光',
+    Text = 'light emission',
     Default = sharedCfg.light_emission * 100,
     Min = 0,
     Max = 100,
@@ -14357,12 +14523,12 @@ weatherBox:AddSlider('weather_emission', {
     end
 })
 weatherBox:AddSlider('weather_glow', {
-    Text = '光暈',
+    Text = 'glow',
     Default = sharedCfg.glowScale,
     Min = 0,
     Max = 5,
     Rounding = 2,
-    Suffix = 'X 軸',
+    Suffix = 'x',
     Compact = true,
     Callback = function(value)
         sharedCfg.glowScale = value
@@ -14371,12 +14537,12 @@ weatherBox:AddSlider('weather_glow', {
     end
 })
 weatherBox:AddSlider('weather_sizescale', {
-    Text = '粒子大小',
+    Text = 'particle size',
     Default = sharedCfg.sizeScale,
     Min = 0.1,
     Max = 5,
     Rounding = 2,
-    Suffix = 'X 軸',
+    Suffix = 'x',
     Compact = true,
     Callback = function(value)
         sharedCfg.sizeScale = value
@@ -14394,21 +14560,21 @@ game:GetService("ScriptContext").DescendantRemoving:Connect(function(descendant)
 end)
 end)();
 (function()
-local FrameTimer = tick()
-local FrameCounter = 0
-local FPS = 60
-local WatermarkConnection = game:GetService('RunService').Heartbeat:Connect(function()
+FrameTimer = tick()
+FrameCounter = 0
+FPS = 60
+WatermarkConnection = game:GetService('RunService').Heartbeat:Connect(function()
     FrameCounter += 1
     if (tick() - FrameTimer) >= 1 then
         FPS = FrameCounter
         FrameTimer = tick()
         FrameCounter = 0
-        Library:SetWatermark(('ufuara | %s 幀'):format(
+        Library:SetWatermark(('instance | %s fps'):format(
             math.floor(FPS)
         ))
     end
 end)
-Library:SetWatermark('ufuara')
+Library:SetWatermark('instance')
 Library:OnUnload(function()
     if WatermarkConnection then
         WatermarkConnection:Disconnect()
@@ -14432,37 +14598,37 @@ Library:OnUnload(function()
 end)
 Library.KeybindFrame.Visible = false
 getgenv().InstanceKeybindList = getgenv().InstanceKeybindList or {}
-local kbList = getgenv().InstanceKeybindList
-local KB_ROW_H = 18
-local KB_PAD = 8
-local KB_TITLE_H = 28
-local KB_HEADER_H = 36
-local KB_ROW_GAP = 3
-local KB_MIN_W = 148
-local KB_MAX_W = 260
-local KB_LIST_UI_VER = 4
-local KB_MAX_ROWS = 24
-local KB_REFRESH_INTERVAL = 0.5
-local kbRefreshAccum = 0
-local kbLastSig = ""
-local kbThemeDirty = true
-local kbHeartbeatConn = nil
-local INSTANCE_KB_LABELS = {
-    SilentAimKey = "靜默瞄準",
-    SelectTargetKey = "背射",
-    AimbotKey = "自瞄",
-    TargetKey = "狂暴",
-    ThirdPersonKey = "第三人稱",
-    cframespf_key = "移動速度",
-    cframefly_key = "飛行",
-    shaders_key = "光影",
-    MenuKeybind = "選單",
-    AnimKey = "動畫",
+kbList = getgenv().InstanceKeybindList
+KB_ROW_H = 18
+KB_PAD = 8
+KB_TITLE_H = 28
+KB_HEADER_H = 36
+KB_ROW_GAP = 3
+KB_MIN_W = 148
+KB_MAX_W = 260
+KB_LIST_UI_VER = 4
+KB_MAX_ROWS = 24
+KB_REFRESH_INTERVAL = 0.5
+kbRefreshAccum = 0
+kbLastSig = ""
+kbThemeDirty = true
+kbHeartbeatConn = nil
+INSTANCE_KB_LABELS = {
+    SilentAimKey = "silent aim",
+    SelectTargetKey = "backshoot",
+    AimbotKey = "aimbot",
+    TargetKey = "ragebot",
+    ThirdPersonKey = "third person",
+    cframespf_key = "walkspeed",
+    cframefly_key = "fly",
+    shaders_key = "shaders",
+    MenuKeybind = "menu",
+    AnimKey = "anim",
 }
-local function kbLower(s)
+function kbLower(s)
     return string.lower(tostring(s or ""))
 end
-local function resolveKbFeatureName(idx, opt)
+function resolveKbFeatureName(idx, opt)
     local mapped = INSTANCE_KB_LABELS[idx]
     if mapped then return mapped end
     local text = opt and (opt.Text or opt.Title)
@@ -14471,11 +14637,11 @@ local function resolveKbFeatureName(idx, opt)
     end
     return kbLower((tostring(idx)):gsub("_key$", ""):gsub("_", " "))
 end
-local function kbTheme(name, fb)
+function kbTheme(name, fb)
     if Library and Library[name] then return Library[name] end
     return fb
 end
-local function kbTextWidth(text, textSize)
+function kbTextWidth(text, textSize)
     text = tostring(text or "")
     local ts = game:GetService("TextService")
     local ok, sz = pcall(function()
@@ -14488,15 +14654,15 @@ local function kbTextWidth(text, textSize)
     if ok and sz then return sz.X end
     return #text * 6.5
 end
-local function kbCalcPanelWidth(rows)
-    local w = kbTextWidth("按鍵綁定", 14) + KB_PAD * 2 + 8
+function kbCalcPanelWidth(rows)
+    local w = kbTextWidth("keybinds", 14) + KB_PAD * 2 + 8
     for _, data in ipairs(rows) do
         w = math.max(w, kbTextWidth(data.text, 12) + KB_PAD * 2 + 12)
     end
     return math.clamp(math.ceil(w), KB_MIN_W, KB_MAX_W)
 end
-local applyKbListTheme
-local function buildKbListUi()
+applyKbListTheme = nil
+function buildKbListUi()
     if kbList.gui and kbList.uiVer == KB_LIST_UI_VER then return end
     if kbList.gui then
         pcall(function() kbList.gui:Destroy() end)
@@ -14540,7 +14706,7 @@ local function buildKbListUi()
     title.BackgroundTransparency = 1
     title.Size = UDim2.new(1, 0, 1, 0)
     title.Position = UDim2.fromOffset(0, 0)
-    title.Text = "按鍵綁定"
+    title.Text = "快捷鍵"
     title.TextXAlignment = Enum.TextXAlignment.Center
     title.TextYAlignment = Enum.TextYAlignment.Center
     title.Parent = titleBar
@@ -14611,7 +14777,7 @@ applyKbListTheme = function()
     if not kbList.inner then return end
     local main = kbTheme("MainColor", Color3.fromRGB(28, 28, 28))
     local bg = kbTheme("BackgroundColor", Color3.fromRGB(20, 20, 20))
-    local accent = kbTheme("AccentColor", Color3.fromRGB(0, 200, 255))
+    local accent = kbTheme("AccentColor", Color3.fromRGB(235, 235, 235))
     local font = kbTheme("FontColor", Color3.fromRGB(255, 255, 255))
     local outline = kbTheme("OutlineColor", Color3.fromRGB(50, 50, 50))
     if kbList.outer then
@@ -14647,7 +14813,7 @@ applyKbListTheme = function()
     end
     kbThemeDirty = false
 end
-local function kbBuildSignature()
+function kbBuildSignature()
     if not Options then return "" end
     local parts = {}
     for idx, opt in pairs(Options) do
@@ -14661,7 +14827,7 @@ local function kbBuildSignature()
     table.sort(parts)
     return table.concat(parts, "|")
 end
-local function collectKbRows()
+function collectKbRows()
     local out = {}
     if not Options then return out end
     for idx, opt in pairs(Options) do
@@ -14681,7 +14847,7 @@ local function collectKbRows()
     end)
     return out
 end
-local function refreshKbList(force)
+function refreshKbList(force)
     if not kbList.scroll then return end
     local sig = kbBuildSignature()
     if not force and sig == kbLastSig then return end
@@ -14750,7 +14916,7 @@ getgenv().syncKbListVisible = function()
         refreshKbList(true)
     end
 end
-local function bindKbListHeartbeat()
+function bindKbListHeartbeat()
     if kbHeartbeatConn then return end
     local rsKb = game:GetService("RunService")
     kbHeartbeatConn = rsKb.Heartbeat:Connect(function(dt)
@@ -14779,8 +14945,9 @@ do
         if getgenv().syncKbListVisible then pcall(getgenv().syncKbListVisible) end
     end
 end
-MenuGroup = Tabs['UI Settings']:AddLeftGroupbox('選單設定')
-local function closeKeyPickerModeMenus()
+noirTabYield("設定")
+MenuGroup = Tabs['UI Settings']:AddLeftGroupbox('menu settings')
+function closeKeyPickerModeMenus()
     if not Library or not Library.ScreenGui then return end
     for _, child in ipairs(Library.ScreenGui:GetChildren()) do
         if child:IsA("Frame") and child.ZIndex >= 14 and child.ZIndex <= 16 then
@@ -14788,7 +14955,7 @@ local function closeKeyPickerModeMenus()
         end
     end
 end
-local function syncMenuOverlayUi()
+function syncMenuOverlayUi()
     applyInstanceUiLayering()
     local open = isInstanceMenuOpen()
     closeKeyPickerModeMenus()
@@ -14824,7 +14991,7 @@ MenuGroup:AddLabel('選單快捷鍵'):AddKeyPicker('MenuKeybind', {
 })
 Library.ToggleKeybind = Options.MenuKeybind
 MenuGroup:AddToggle('KeybindVisible', {
-    Text = '按鍵列表',
+    Text = 'keybind list',
     Default = false,
     Callback = function()
         if getgenv().syncKbListVisible then
@@ -14833,7 +15000,7 @@ MenuGroup:AddToggle('KeybindVisible', {
     end
 })
 MenuGroup:AddSlider('tgbtgbbktbkmb', {
-    Text = 'FPS 上限（0 = 關閉）',
+    Text = 'cap fps at (0 = off)',
     Default = 0,
     Min = 0,
     Max = 9999,
@@ -14850,8 +15017,8 @@ MenuGroup:AddSlider('tgbtgbbktbkmb', {
 })
 MenuGroup:AddDropdown('InstanceLanguage', {
     Text = '語言',
-    Values = { 'english', 'korean', 'spanish' },
-    Default = getgenv().InstanceLanguage or 'english',
+    Values = { 'english', 'korean', 'spanish', 'chinese' },
+    Default = getgenv().InstanceLanguage or 'chinese',
     Callback = function(val)
         getgenv().InstanceLanguage = val
         if getgenv().InstanceReloadLanguageFont then
@@ -14865,17 +15032,17 @@ MenuGroup:AddDropdown('InstanceLanguage', {
         end
     end,
 })
-MenuGroup:AddButton('卸載選單', function()
+MenuGroup:AddButton('Unload Menu', function()
     Library:Unload()
 end)
 end)();
 (function()
-local ServerGroup = Tabs['UI Settings']:AddRightGroupbox('伺服器')
-local HttpService = game:GetService("HttpService")
-local TeleportService = game:GetService("TeleportService")
-local Players = game:GetService("Players")
-local LocalPlayer = Players.LocalPlayer
-local function serverlist(cursor)
+ServerGroup = Tabs['UI Settings']:AddRightGroupbox('伺服器')
+HttpService = game:GetService("HttpService")
+TeleportService = game:GetService("TeleportService")
+Players = game:GetService("Players")
+LocalPlayer = Players.LocalPlayer
+function serverlist(cursor)
     local url = "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=Asc&limit=100"
     if cursor then
         url = url .. "&cursor=" .. cursor
@@ -14892,7 +15059,7 @@ local function serverlist(cursor)
     end
     return data
 end
-local function allservers()
+function allservers()
     local servers = {}
     local cursor = nil
     repeat
@@ -14907,57 +15074,57 @@ local function allservers()
     until not cursor
     return servers
 end
-ServerGroup:AddButton('重新加入伺服器', function()
+ServerGroup:AddButton('Rejoin Server', function()
     if game.JobId ~= "" then
-        Library:Notify("正在重新加入伺服器...", 3)
+        Library:Notify("Rejoining server...", 3)
         TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
     else
-        Library:Notify("沒有有效的伺服器 ID。", 3)
+        Library:Notify("No valid JobId.", 3)
     end
 end)
-ServerGroup:AddButton('隨機換服', function()
+ServerGroup:AddButton('Server Hop (Random)', function()
     local servers = allservers()
     if #servers == 0 then
-        Library:Notify("找不到伺服器。", 3)
+        Library:Notify("No servers found.", 3)
         return
     end
     local s = servers[math.random(#servers)]
-    Library:Notify("正在跳轉伺服器（" .. s.playing .. "/" .. s.maxPlayers .. " 名玩家）", 5)
+    Library:Notify("Hopping to server (" .. s.playing .. "/" .. s.maxPlayers .. " players)", 5)
     TeleportService:TeleportToPlaceInstance(game.PlaceId, s.id, LocalPlayer)
 end)
-ServerGroup:AddButton('加入人數最少伺服器', function()
+ServerGroup:AddButton('Join Lowest Players Server', function()
     local servers = allservers()
     if #servers == 0 then
-        Library:Notify("找不到伺服器。", 3)
+        Library:Notify("No servers found.", 3)
         return
     end
     table.sort(servers, function(a, b)
         return a.playing < b.playing
     end)
     local s = servers[1]
-    Library:Notify("正在加入人數最少伺服器（" .. s.playing .. "/" .. s.maxPlayers .. " 名玩家）", 5)
+    Library:Notify("Joining lowest server (" .. s.playing .. "/" .. s.maxPlayers .. " players)", 5)
     TeleportService:TeleportToPlaceInstance(game.PlaceId, s.id, LocalPlayer)
 end)
-ServerGroup:AddButton('加入人數最多伺服器', function()
+ServerGroup:AddButton('Join Biggest Server', function()
     local servers = allservers()
     if #servers == 0 then
-        Library:Notify("找不到伺服器。", 3)
+        Library:Notify("No servers found.", 3)
         return
     end
     table.sort(servers, function(a, b)
         return a.playing > b.playing
     end)
     local s = servers[1]
-    Library:Notify("正在加入人數最多伺服器（" .. s.playing .. "/" .. s.maxPlayers .. " 名玩家）", 5)
+    Library:Notify("Joining biggest server (" .. s.playing .. "/" .. s.maxPlayers .. " players)", 5)
     TeleportService:TeleportToPlaceInstance(game.PlaceId, s.id, LocalPlayer)
 end)
 end)();
-local characterSection = Tabs.Character:AddRightTabbox()
-local p = game:GetService("Players").LocalPlayer
-local workspace = game:GetService("Workspace")
-local runService = game:GetService("RunService")
+characterSection = Tabs.Character:AddRightTabbox()
+p = game:GetService("Players").LocalPlayer
+workspace = game:GetService("Workspace")
+runService = game:GetService("RunService")
 getgenv()._animCmd = getgenv()._animCmd or nil
-local animPresets = {
+animPresets = {
     ["Meditate"] = "96579993895076", ["Orbit"] = "133811691098518", ["Orbit V2"] = "73208745607037",
     ["Orbit V3"] = "137869087140582", ["Floss"] = "72174079036035", ["OJ"] = "110064349530772",
     ["Kicking Feet"] = "131879764029003", ["Tweaking"] = "114353590132838", ["Crazy"] = "120819498172771",
@@ -14966,7 +15133,7 @@ local animPresets = {
     ["NLE"] = "125783279336153", ["The Man"] = "88737074755910", ["Spider Shit"] = "74716792202343",
     ["Low Cortisol"] = "125822752810863", ["Rampage"] = "120605439830304",
 }
-local animPresetNames = {
+animPresetNames = {
     "Meditate", "Orbit", "Orbit V2", "Orbit V3", "Floss", "OJ", "Kicking Feet", "Tweaking", "Crazy",
     "Crazy V2", "Take the L", "Hype", "Small / Hide", "Sea Lion", "Gangnam", "NLE", "The Man",
     "Spider Shit", "Low Cortisol", "Rampage",
@@ -14980,14 +15147,14 @@ animPlayerTab:AddToggle("AnimServerVisible", {
     Default = true,
 })
 animPlayerTab:AddToggle("AnimJitter", { Text = "抖動模式", Default = false })
-animPlayerTab:AddSlider("JitterSpeed", { Text = "抖動間隔", Default = 0.1, Min = 0.01, Max = 2, Rounding = 2, Suffix = "秒" })
+animPlayerTab:AddSlider("JitterSpeed", { Text = "抖動間隔", Default = 0.1, Min = 0.01, Max = 2, Rounding = 2, Suffix = "s" })
 animPlayerTab:AddToggle("AnimLoop", { Text = "循環", Default = true })
-animPlayerTab:AddToggle("AnimAutoRespawn", { Text = "重生保持", Default = true })
-animPlayerTab:AddInput("AnimForceID", { Default = "96579993895076", Text = "主要動畫 ID", Placeholder = "數字", Numeric = false, Finished = true })
-animPlayerTab:AddInput("AnimJitterID", { Default = "120819498172771", Text = "抖動動畫 ID", Placeholder = "數字", Numeric = false, Finished = true })
+animPlayerTab:AddToggle("AnimAutoRespawn", { Text = "重生保護", Default = true })
+animPlayerTab:AddInput("AnimForceID", { Default = "96579993895076", Text = "主動畫 ID", Placeholder = "numbers", Numeric = false, Finished = true })
+animPlayerTab:AddInput("AnimJitterID", { Default = "120819498172771", Text = "抖動動畫 ID", Placeholder = "numbers", Numeric = false, Finished = true })
 animPlayerTab:AddSlider("AnimSpeed", { Text = "播放速度", Default = 2, Min = 0.1, Max = 200, Rounding = 1 })
 animPlayerTab:AddDropdown("AnimPresetSelector", {
-    Text = "主要預設",
+    Text = "主預設",
     Values = animPresetNames,
     Default = "Meditate",
 })
@@ -15010,10 +15177,10 @@ Options.AnimJitterSelector:OnChanged(function()
         if Toggles.AnimEnabled.Value and Toggles.AnimJitter.Value then getgenv()._animCmd = "Play" end
     end
 end)
-animPlayerTab:AddButton("播放", function()
+animPlayerTab:AddButton("play", function()
     getgenv()._animCmd = "Play"
 end)
-animPlayerTab:AddButton("停止", function()
+animPlayerTab:AddButton("stop", function()
     getgenv()._animCmd = "Stop"
 end);
 (function()
@@ -15201,7 +15368,7 @@ end);
     clearAnims()
         local animPrimary = deepDiveGetAnimObject(primaryId)
         if not animPrimary then
-            Library:Notify("動畫繞過失敗（動畫 ID 無效？）", 3)
+            Library:Notify("animation bypass failed (bad bundle id?)", 3)
             return false
         end
         local animJitter = nil
@@ -15349,10 +15516,10 @@ end);
 	end)
 end)();
 (function()
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local workspace = game:GetService("Workspace")
-local Lighting = game:GetService("Lighting")
+Players = game:GetService("Players")
+RunService = game:GetService("RunService")
+workspace = game:GetService("Workspace")
+Lighting = game:GetService("Lighting")
 _G.Features.WorldTextures = _G.Features.WorldTextures or {
     Enabled = false,
     Selected = { all = true },
@@ -15372,11 +15539,11 @@ do
         oldBlur:Destroy()
     end
 end
-local WORLD_TEXTURE_TYPES = {
+WORLD_TEXTURE_TYPES = {
     "all", "grass", "sand", "rock", "metal", "wood", "concrete", "brick",
     "glass", "plastic", "fabric", "ice", "ground", "other",
 }
-local WORLD_TEXTURE_MATS = {
+WORLD_TEXTURE_MATS = {
     grass = { Enum.Material.Grass },
     sand = { Enum.Material.Sand },
     ground = { Enum.Material.Ground, Enum.Material.Mud, Enum.Material.LeafyGrass },
@@ -15395,30 +15562,30 @@ local WORLD_TEXTURE_MATS = {
     fabric = { Enum.Material.Fabric },
     ice = { Enum.Material.Ice },
 }
-local MATERIAL_TO_WORLD_CAT = {}
+MATERIAL_TO_WORLD_CAT = {}
 for cat, mats in pairs(WORLD_TEXTURE_MATS) do
     for _, mat in ipairs(mats) do
         MATERIAL_TO_WORLD_CAT[mat] = cat
     end
 end
-local smoothTexOrig = {}
-local smoothTexActive = {}
-local smoothTexPending = {}
-local smoothTexLoopConn = nil
-local smoothTexAddConn = nil
-local smoothTexScanRunning = false
-local SMOOTH_TEX_BATCH = 128
-local smoothTexSaStore = Instance.new("Folder")
+smoothTexOrig = {}
+smoothTexActive = {}
+smoothTexPending = {}
+smoothTexLoopConn = nil
+smoothTexAddConn = nil
+smoothTexScanRunning = false
+SMOOTH_TEX_BATCH = 128
+smoothTexSaStore = Instance.new("Folder")
 smoothTexSaStore.Name = "\0SmoothTexSA"
 smoothTexSaStore.Parent = game.CoreGui
-local TARGET_TEXTURE_ASSET_ID = "7658055825"
-local function textureAssetMatches(value)
+TARGET_TEXTURE_ASSET_ID = "7658055825"
+function textureAssetMatches(value)
     if not value then return false end
     local ok, str = pcall(function() return tostring(value) end)
     if not ok or not str then return false end
     return str:find(TARGET_TEXTURE_ASSET_ID, 1, true) ~= nil
 end
-local function instanceHasTargetTexture(inst)
+function instanceHasTargetTexture(inst)
     if not inst then return false end
     local ok, result = pcall(function()
         if inst:IsA("Texture") then
@@ -15432,20 +15599,20 @@ local function instanceHasTargetTexture(inst)
     end)
     return ok and result
 end
-local targetTextureOrig = {}
-local targetTextureConn = nil
-local function getInstProperty(inst, prop)
+targetTextureOrig = {}
+targetTextureConn = nil
+function getInstProperty(inst, prop)
     local ok, value = pcall(function() return inst[prop] end)
     return ok and value or nil
 end
-local function setInstProperty(inst, prop, value)
+function setInstProperty(inst, prop, value)
     pcall(function() inst[prop] = value end)
 end
-local function matchAssetValue(value)
+function matchAssetValue(value)
     if not value then return false end
     return tostring(value):find(TARGET_TEXTURE_ASSET_ID, 1, true) ~= nil
 end
-local function instanceHasTargetTexture(inst)
+function instanceHasTargetTexture(inst)
     if not inst then return false end
     if inst:IsA("Texture") then
         for _, prop in ipairs({"Texture", "ColorMap", "ColorMapContent"}) do
@@ -15462,7 +15629,7 @@ local function instanceHasTargetTexture(inst)
     end
     return false
 end
-local function recordTargetTexture(inst)
+function recordTargetTexture(inst)
     if not inst or targetTextureOrig[inst] or not instanceHasTargetTexture(inst) then return end
     targetTextureOrig[inst] = {
         Texture = getInstProperty(inst, "Texture"),
@@ -15477,7 +15644,7 @@ local function recordTargetTexture(inst)
         Transparency = getInstProperty(inst, "Transparency"),
     }
 end
-local function restoreTargetTexture(inst)
+function restoreTargetTexture(inst)
     local orig = targetTextureOrig[inst]
     if not orig then return end
     if inst:IsA("Texture") or inst:IsA("Decal") or inst:IsA("SurfaceAppearance") then
@@ -15494,13 +15661,13 @@ local function restoreTargetTexture(inst)
     end
     targetTextureOrig[inst] = nil
 end
-local function restoreAllTargetTextures()
+function restoreAllTargetTextures()
     for inst in pairs(targetTextureOrig) do
         restoreTargetTexture(inst)
     end
     table.clear(targetTextureOrig)
 end
-local function degradeTextureInstance(inst)
+function degradeTextureInstance(inst)
     if not inst or not instanceHasTargetTexture(inst) then return end
     recordTargetTexture(inst)
     if inst:IsA("Texture") then
@@ -15522,19 +15689,19 @@ local function degradeTextureInstance(inst)
         if matchAssetValue(getInstProperty(inst, "RoughnessMap")) then setInstProperty(inst, "RoughnessMap", "") end
     end
 end
-local function processTargetTextureInstance(inst)
+function processTargetTextureInstance(inst)
     if not inst then return end
     if instanceHasTargetTexture(inst) then degradeTextureInstance(inst) end
     for _, child in ipairs(inst:GetDescendants()) do
         if instanceHasTargetTexture(child) then degradeTextureInstance(child) end
     end
 end
-local function scanTargetTextures()
+function scanTargetTextures()
     for _, inst in ipairs(game:GetDescendants()) do
         if instanceHasTargetTexture(inst) then degradeTextureInstance(inst) end
     end
 end
-local function startTargetTextureFilter()
+function startTargetTextureFilter()
     scanTargetTextures()
     if targetTextureConn then targetTextureConn:Disconnect() end
     targetTextureConn = game.DescendantAdded:Connect(function(inst)
@@ -15542,33 +15709,33 @@ local function startTargetTextureFilter()
         processTargetTextureInstance(inst)
     end)
 end
-local function stopTargetTextureFilter()
+function stopTargetTextureFilter()
     if targetTextureConn then
         targetTextureConn:Disconnect()
         targetTextureConn = nil
     end
     restoreAllTargetTextures()
 end
-local function updSmoothTextures()
+function updSmoothTextures()
     if _G.Features.SmoothTextures.Enabled then
         startTargetTextureFilter()
     else
         stopTargetTextureFilter()
     end
 end
-local function darkenColor(color)
+function darkenColor(color)
     if not color then return Color3.new(0.2, 0.2, 0.2) end
     return Color3.new(color.R * 0.45, color.G * 0.45, color.B * 0.45)
 end
-local darkTexOrig = {}
-local darkTexConn = nil
-local function applyDarkTexturesToInst(inst)
+darkTexOrig = {}
+darkTexConn = nil
+function applyDarkTexturesToInst(inst)
     if not inst or not inst:IsA("BasePart") then return end
     if darkTexOrig[inst] ~= nil then return end
     darkTexOrig[inst] = inst.Color
     pcall(function() inst.Color = darkenColor(inst.Color) end)
 end
-local function applyDarkTextures()
+function applyDarkTextures()
     for _, inst in ipairs(workspace:GetDescendants()) do
         applyDarkTexturesToInst(inst)
     end
@@ -15581,7 +15748,7 @@ local function applyDarkTextures()
         end)
     end)
 end
-local function restoreDarkTextures()
+function restoreDarkTextures()
     if darkTexConn then
         darkTexConn:Disconnect()
         darkTexConn = nil
@@ -15593,16 +15760,16 @@ local function restoreDarkTextures()
     end
     table.clear(darkTexOrig)
 end
-local function updDarkTextures()
+function updDarkTextures()
     if _G.Features.WorldTextures.Dark then
         applyDarkTextures()
     else
         restoreDarkTextures()
     end
 end
-local transparentTexOrig = {}
-local transparentConn = nil
-local function isWorldPart(inst)
+transparentTexOrig = {}
+transparentConn = nil
+function isWorldPart(inst)
     if not inst or not inst:IsA("BasePart") then return false end
     if inst.Transparency >= 0.95 then return false end
     local model = inst:FindFirstAncestorWhichIsA("Model")
@@ -15615,7 +15782,7 @@ local function isWorldPart(inst)
     if inst:FindFirstAncestor("Camera") then return false end
     return true
 end
-local function applyTransparentToInst(inst)
+function applyTransparentToInst(inst)
     if not isWorldPart(inst) then return end
     if transparentTexOrig[inst] then return end
     transparentTexOrig[inst] = inst.Transparency
@@ -15624,7 +15791,7 @@ local function applyTransparentToInst(inst)
         inst.Transparency = targetTrans
     end)
 end
-local function refreshAllTransparent()
+function refreshAllTransparent()
     for inst, _ in pairs(transparentTexOrig) do
         if inst and inst.Parent then
             local targetTrans = math.clamp(_G.Features.TransparentTextures.Transparency, 0.05, 0.95)
@@ -15632,7 +15799,7 @@ local function refreshAllTransparent()
         end
     end
 end
-local function applyTransparentTextures()
+function applyTransparentTextures()
     for _, inst in ipairs(workspace:GetDescendants()) do
         applyTransparentToInst(inst)
     end
@@ -15645,7 +15812,7 @@ local function applyTransparentTextures()
         end)
     end)
 end
-local function restoreTransparentTextures()
+function restoreTransparentTextures()
     if transparentConn then
         transparentConn:Disconnect()
         transparentConn = nil
@@ -15657,7 +15824,7 @@ local function restoreTransparentTextures()
     end
     table.clear(transparentTexOrig)
 end
-local function updTransparentTextures()
+function updTransparentTextures()
     if _G.Features.TransparentTextures.Enabled then
         applyTransparentTextures()
     else
@@ -15667,11 +15834,11 @@ end
 getgenv().InstanceUpdSmoothTextures = updSmoothTextures
 getgenv().InstanceUpdDarkTextures = updDarkTextures
 getgenv().InstanceUpdTransparentTextures = updTransparentTextures
-local texturesBox = Tabs.Misc:AddLeftGroupbox('材質')
+texturesBox = Tabs.Misc:AddLeftGroupbox('textures')
 texturesBox:AddToggle('smooth_textures', {
-    Text = '平滑材質',
+    Text = 'smooth textures',
     Default = _G.Features.SmoothTextures.Enabled,
-    Tooltip = '讓地圖材質變平滑（平滑塑膠，隱藏表面細節）',
+    Tooltip = 'makes map textures smooth (smooth plastic, hides surface detail)',
     Callback = function(val)
         _G.Features.SmoothTextures.Enabled = val
         local fn = getgenv().InstanceUpdSmoothTextures
@@ -15679,19 +15846,19 @@ texturesBox:AddToggle('smooth_textures', {
     end
 })
 texturesBox:AddToggle('dark_textures', {
-    Text = '深色材質',
+    Text = 'dark textures',
     Default = _G.Features.WorldTextures.Dark,
-    Tooltip = '讓世界零件變暗，呈現更深的材質',
+    Tooltip = 'darkens world parts for a deeper, darker texture look',
     Callback = function(val)
         _G.Features.WorldTextures.Dark = val
         local fn = getgenv().InstanceUpdDarkTextures
         if fn then fn() end
     end
 })
-local transparentToggle = texturesBox:AddToggle('transparent_textures', {
-    Text = '透明材質',
+transparentToggle = texturesBox:AddToggle('transparent_textures', {
+    Text = 'transparent textures',
     Default = _G.Features.TransparentTextures.Enabled,
-    Tooltip = '讓世界材質半透明',
+    Tooltip = 'makes world textures semi-transparent',
     Callback = function(val)
         _G.Features.TransparentTextures.Enabled = val
         local fn = getgenv().InstanceUpdTransparentTextures
@@ -15723,8 +15890,9 @@ if _G.Features.TransparentTextures.Enabled then
 end
 end)()
 ;(function()
+noirTabYield("主題 / 設定檔")
 ThemeManager:SetLibrary(Library)
-local themeManagerThemeUpdate = ThemeManager.ThemeUpdate
+themeManagerThemeUpdate = ThemeManager.ThemeUpdate
 function ThemeManager:ThemeUpdate()
     themeManagerThemeUpdate(self)
     if getgenv().InstanceApplyAccentTheme then
@@ -15763,19 +15931,20 @@ task.defer(function()
     getgenv().InstanceConfigLoading = false
 end)
 end)()
-local MenuGroup = Tabs["UI Settings"]:AddLeftGroupbox("選單")
-MenuGroup:AddToggle("KeybindMenuOpen", { Default = Library.KeybindFrame.Visible, Text = "開啟按鍵選單", Callback = function(value) Library.KeybindFrame.Visible = value end})
-MenuGroup:AddToggle("ShowCustomCursor", {Text = "自訂游標", Default = true, Callback = function(Value) Library.ShowCustomCursor = Value end})
+MenuGroup = Tabs["UI Settings"]:AddLeftGroupbox("選單")
+MenuGroup:AddToggle("KeybindMenuOpen", { Default = Library.KeybindFrame.Visible, Text = "開啟快捷鍵選單", Callback = function(value) Library.KeybindFrame.Visible = value end})
+MenuGroup:AddToggle("ShowCustomCursor", {Text = "自訂游標", Default = true, Callback = function(Value) Library.ShowCustomCursor = Value; pcall(function() local uis=game:GetService("UserInputService"); if Value then uis.MouseIconEnabled = false else uis.MouseIconEnabled = true end end) end})
 MenuGroup:AddDivider()
 MenuGroup:AddLabel("選單快捷鍵"):AddKeyPicker("MenuKeybind", { Default = "RightShift", NoUI = true, Text = "選單快捷鍵" })
-MenuGroup:AddButton("卸載", function() Library:Unload() end)
+MenuGroup:AddButton("Unload", function() Library:Unload() end)
 Library.ToggleKeybind = Options.MenuKeybind 
 ThemeManager:SetLibrary(Library)
 SaveManager:SetLibrary(Library)
 SaveManager:IgnoreThemeSettings()
 SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
-ThemeManager:SetFolder("ufuara")
-SaveManager:SetFolder("ufuara/specific-game")
+ThemeManager:SetFolder("Lunara")
+SaveManager:SetFolder("Lunara/specific-game")
 SaveManager:BuildConfigSection(Tabs["UI Settings"])
 ThemeManager:ApplyToTab(Tabs["UI Settings"])
 SaveManager:LoadAutoloadConfig()
+pcall(function() Library:Notify("全部載入完成", 3) end)
